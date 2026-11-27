@@ -8,8 +8,8 @@ This repository is the source of truth for Orion's product vision, architecture,
 
 ## Project status
 
-**Stage:** Phases 1–15 have implementation foundations; integration and acceptance validation outstanding
-**Application implementation:** Phases 1–15 present as subsystem implementation foundations; integration between subsystems and end-to-end acceptance validation outstanding
+**Stage:** Phases 1–15 have implementation foundations and opt-in real-provider boundaries; real-provider and hardware acceptance validation outstanding
+**Application implementation:** Core pipeline, durable stores, permission gateway and all Operations Centre pages are wired; external runtimes remain explicitly unconfigured/unvalidated
 **Platform target:** Windows 10/11 x64, with Windows 10 compatibility treated as an explicit constraint  
 **Desktop UI:** PySide6  
 **Persistent store:** SQLite, with migrations  
@@ -18,6 +18,8 @@ This repository is the source of truth for Orion's product vision, architecture,
 **Agent design:** One integrated resident assistant with modular capabilities
 
 Do not interpret planned functionality as implemented functionality. UI and diagnostics must distinguish mock, unavailable, degraded, and operational states.
+
+Current honesty boundary: the objective/task/permission pipeline is real and durable (tasks, memories, experiences, grants, approvals and audit survive restart), but planning and inference still use deterministic mock providers by default. A model-driven planner, real trainer connector, held-out evaluator, voice STT/TTS, delegated main-agent transport and selected-window gaming session are available behind injected contracts; none has been configured or validated on real hardware. Voice and Delegation pages report `MOCK` with labelled mock providers, Gaming reports `UNAVAILABLE` until a real adapter is injected, and System Monitor marks GTX 980 Maxwell, GTX 1660 training, benchmarks and sustained operation as `unvalidated`. Standalone Core protects its loopback token with user-scoped Windows DPAPI where available and states the actual mode when plaintext fallback is used; its event archive is notification history only. See [ADR-012](docs/decisions/ADR-012-opt-in-provider-configuration.md)–[ADR-015](docs/decisions/ADR-015-capability-reporting.md).
 
 ## Start here
 
@@ -59,9 +61,15 @@ Checks:
 .\.venv\Scripts\python.exe scripts\smoke_launch.py
 ```
 
-Mutable state lives in `%APPDATA%\Orion\settings.json` (versioned JSON). Phase 1 has
-no model runtime, agent, task engine, automation, voice, learning, or network access.
-Every piece of assistant state is labelled `MOCK`.
+Mutable state lives under `%APPDATA%\Orion`: versioned `settings.json` for UI
+preferences, opt-in `providers.json` descriptors, the authoritative `orion.db`
+SQLite store, and (for standalone Core) `core.token`, `core.port`, `core.lock`
+and an append-oriented `events.db` notification archive. No external runtime is
+enabled by default and no hardware capability is claimed. See
+[Configuration Policy](docs/operations/CONFIGURATION.md).
+
+Standalone Core: `python -m orion.core` (or `orion-core` after reinstalling the
+editable package). Workstation remote mode: `python -m orion --core-mode remote`.
 
 ## Repository map
 

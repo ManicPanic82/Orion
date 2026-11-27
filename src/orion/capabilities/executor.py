@@ -184,8 +184,64 @@ class CapabilityExecutor:
         if handler is None:
             return {"success": True, "output": {"echo": getattr(step, "input", {})}, "error": None}
 
-        try:
-            output = handler(dict(getattr(step, "input", {}) or {}), cancel_event=cancel_event)
-            return {"success": True, "output": output, "error": None}
-        except Exception as exc:
-            return {"success": False, "error": str(exc), "error_code": "execution_failed"}
+        timeout_s = self._resolve_timeout(step, capability.timeout_s)
+        outcome: dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                outcome["output"] = handler(
+                    dict(getattr(step, "input", {}) or {}), cancel_event=cancel_event
+                )
+            except BaseException as exc:  # a worker thread must never lose its outcome
+                outcome["error"] = exc
+
+        # Handlers run on a bounded worker: a non-cooperating handler must not
+        # stall the agent (and, through it, the UI) forever. Python cannot kill
+        # a thread, so a timeout requests cancellation and reports honestly
+        # that the handler may still be running.
+        worker = threading.Thread(
+            target=_run, name=f"orion-capability-{capability_id}", daemon=True
+        )
+        worker.start()
+        if timeout_s is not None:
+            worker.join(timeout=timeout_s)
+        else:
+            worker.join()
+        if worker.is_alive():
+            if cancel_event is not None and capability.supports_cancellation:
+                cancel_event.set()
+            return {
+                "success": False,
+                "error": f"capability timed out after {timeout_s:g}s",
+                "error_code": "timeout",
+                "details": "handler may still be running; cancellation requested",
+            }
+        if "error" in outcome:
+            return {
+                "success": False,
+                "error": str(outcome["error"]),
+                "error_code": "execution_failed",
+            }
+        if "output" not in outcome:
+            return {
+                "success": False,
+                "error": "handler produced no result",
+                "error_code": "execution_failed",
+            }
+        return {"success": True, "output": outcome["output"], "error": None}
+
+    @staticmethod
+    def _resolve_timeout(step: Any, capability_timeout: float) -> float | None:
+        """Return the effective timeout in seconds, or None to wait indefinitely.
+
+        A capability declares the maximum execution time; a step may tighten
+        it but never extend it.
+        """
+        values: list[float] = []
+        for candidate in (getattr(step, "timeout_s", None), capability_timeout):
+            if isinstance(candidate, bool) or not isinstance(candidate, (int, float)):
+                continue
+            value = float(candidate)
+            if value > 0:
+                values.append(value)
+        return min(values) if values else None

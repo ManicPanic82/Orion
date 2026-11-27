@@ -14,6 +14,12 @@ subsystems the roadmap phases introduce into the resident agent pipeline:
 - :class:`~orion.models.manager.ModelManager` — model profile lifecycle (Phase 3)
   backed by the mock host until a real backend lands.
 
+Real provider boundaries (voice, delegation, gaming, automation scope, model
+host, trainer and evaluator) are opt-in. They are injected as callables/adapters
+here; :class:`orion.config.providers.ProviderConfiguration` describes only
+non-secret selections and never supplies a callable. Without injection the
+labelled mocks remain in use and gaming stays honestly unavailable.
+
 This module deliberately holds no UI or Qt code: it is pure domain composition,
 so the Workstation embeds it and the standalone ``orion-core`` process can own
 it the same way.
@@ -22,30 +28,113 @@ it the same way.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from orion.agent.agent import ResidentAgent
+from orion.agent.planner import Planner
+from orion.agent.planner_model import ModelPlanner
+from orion.automation.wiring import (
+    AutomationConfig,
+    AutomationService,
+    automation_config_from_providers,
+    create_automation_service,
+)
 from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.mock import register_mock_capabilities
 from orion.capabilities.registry import CapabilityRegistry
+from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
+from orion.delegation.manager import DelegationManager
+from orion.delegation.provider import MockDelegationProvider
+from orion.delegation.provider_real import RealDelegationProvider
 from orion.experience.manager import ExperienceRecorder
 from orion.experience.store import SQLiteExperienceStore
+from orion.gaming.manager import GamingManager
 from orion.hardware.manager import HardwareManager
+from orion.learning.connector_real import RealTrainerConnector
+from orion.learning.evaluator import HeldOutEvaluator
 from orion.learning.manager import LearningManager
+from orion.learning.store import LearningStore
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
+from orion.models.host import ModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
 from orion.permissions.gateway import PermissionGateway
 from orion.permissions.models import AutonomyMode
+from orion.permissions.store import PermissionStore
 from orion.projects.manager import ProjectManager
 from orion.tasks.manager import TaskManager
 from orion.tasks.repository import SQLiteTaskRepository
+from orion.voice.manager import VoiceManager
+from orion.voice.providers import MockSTTProvider, MockTTSProvider
+from orion.workflows.manager import WorkflowManager
+from orion.workflows.store import WorkflowStore
 
 
 def _utc_now() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def _require_real_provider(provider: Any, name: str) -> None:
+    """A labelled mock must never be injected as if it were a real provider."""
+    if getattr(provider, "is_mock", False):
+        raise ProviderConfigurationError(
+            f"{name} injection is a labelled mock; real provider mode requires a real adapter"
+        )
+
+
+def _require_external_injections(
+    provider_config: ProviderConfiguration,
+    *,
+    model_host: Any,
+    voice_stt: Any,
+    voice_tts: Any,
+    delegation_provider: Any,
+    gaming_session: Any,
+) -> None:
+    """Fail closed when EXTERNAL is selected without the matching injections."""
+    if provider_config.provider_mode is not ProviderMode.EXTERNAL:
+        return
+    required = (
+        ("model_host", provider_config.model_host, model_host),
+        ("voice_stt", provider_config.voice_stt, voice_stt),
+        ("voice_tts", provider_config.voice_tts, voice_tts),
+        ("delegation_provider", provider_config.delegation, delegation_provider),
+        ("gaming_session", provider_config.gaming, gaming_session),
+    )
+    missing = [
+        name
+        for name, descriptor, injected in required
+        if descriptor.is_configured() and not injected
+    ]
+    if missing:
+        raise ProviderConfigurationError(
+            "EXTERNAL provider mode requires injected callables/adapters for: "
+            + ", ".join(missing)
+            + "; no mock will be substituted"
+        )
+
+
+def _delegation_with_gateway(provider: Any, gateway: PermissionGateway) -> Any:
+    """Ensure a real delegation provider is bound to the Core permission gateway.
+
+    A transport callable can be injected directly; a real provider created
+    without a gateway is rebound to this Core's gateway so every external
+    transfer is authorised by the same policy. A provider that already has a
+    gateway is left untouched (it fails closed on its own).
+    """
+    if callable(provider) and not hasattr(provider, "submit"):
+        return RealDelegationProvider(transport=provider, gateway=gateway)
+    if isinstance(provider, RealDelegationProvider) and getattr(provider, "_gateway", None) is None:
+        return RealDelegationProvider(
+            transport=provider._transport,
+            gateway=gateway,
+            availability_probe=provider._probe,
+            verifier=provider._verifier,
+            capability_id=provider._capability_id,
+        )
+    return provider
 
 
 @dataclass(slots=True)
@@ -66,36 +155,166 @@ class CoreServices:
     memory_manager: MemoryManager
     hardware_manager: HardwareManager
     project_manager: ProjectManager
+    workflow_manager: WorkflowManager | None = None
+    # None is an honest "not configured" state: automation requires explicit
+    # approved roots and an executable allowlist before any execution is possible.
+    automation_service: AutomationService | None = None
+    # Real evaluation is only available when an evaluation callable is injected.
+    held_out_evaluator: HeldOutEvaluator | None = None
+    # Optional boundaries: mocks remain labelled; gaming is None until a real
+    # selected-window adapter is injected. None means honest UNAVAILABLE.
+    voice_manager: VoiceManager | None = None
+    delegation_manager: DelegationManager | None = None
+    gaming_manager: GamingManager | None = None
     events: Any = field(default=None)
     startup_timestamp: str = field(default_factory=_utc_now)
 
 
 def build_default_services(
-    *, db_path: Any = None, autonomy: AutonomyMode = AutonomyMode.SUPERVISED
+    *,
+    db_path: Any = None,
+    autonomy: AutonomyMode = AutonomyMode.SUPERVISED,
+    model_host: ModelHost | None = None,
+    planner: Planner | None = None,
+    trainer_transport: Any = None,
+    evaluation_fn: Any = None,
+    voice_stt: Any = None,
+    voice_tts: Any = None,
+    delegation_provider: Any = None,
+    gaming_session: Any = None,
+    automation_config: AutomationConfig | None = None,
+    provider_config: ProviderConfiguration | None = None,
 ) -> CoreServices:
     """Compose the default Orion Core services (all subsystems wired).
 
-    Tasks, experiences, and memories are durable (SQLite); the model host is
-    the labelled mock (real backends land in later phases).
+    Tasks, experiences, memories and learning provenance are durable (SQLite).
+    Real voice/delegation/gaming/automation integrations must be injected
+    explicitly; without injection the plainly labelled mocks remain in use and
+    gaming stays unavailable. ``provider_config`` selects capabilities but is
+    non-secret and never supplies a callable; EXTERNAL selections without the
+    matching injection raise :class:`ProviderConfigurationError` rather than
+    presenting a mock as real.
     """
     from orion.config.paths import app_data_dir
+
+    if provider_config is not None and not isinstance(provider_config, ProviderConfiguration):
+        raise TypeError("provider_config must be an orion.config.providers.ProviderConfiguration")
+    if provider_config is not None:
+        problems = provider_config.validate()
+        if problems:
+            raise ProviderConfigurationError(
+                "invalid provider configuration: " + "; ".join(problems)
+            )
+        _require_external_injections(
+            provider_config,
+            model_host=model_host,
+            voice_stt=voice_stt,
+            voice_tts=voice_tts,
+            delegation_provider=delegation_provider,
+            gaming_session=gaming_session,
+        )
 
     if db_path is None:
         db_path = app_data_dir() / "orion.db"
 
-    gateway = PermissionGateway(mode=autonomy)
+    # Grants, approvals and audit survive a Core restart beside the other
+    # durable subsystem state. Every real provider is bound to this gateway.
+    gateway = PermissionGateway(mode=autonomy, store=PermissionStore(db_path))
     task_manager = TaskManager(repository=SQLiteTaskRepository(db_path))
     experience_recorder = ExperienceRecorder(store=SQLiteExperienceStore(db_path))
     registry = CapabilityRegistry()
     register_mock_capabilities(registry)
     executor = CapabilityExecutor(registry, gateway)
+    if planner is None and model_host is not None:
+        # A real host is required; the planner rejects mocks by construction.
+        planner = ModelPlanner(model_host=model_host)
     agent = ResidentAgent(
         task_manager=task_manager,
         registry=registry,
+        planner=planner,
         executor=executor,
         experience_recorder=experience_recorder,
     )
-    model_manager = ModelManager()
+    # Reviewed procedures/goals/triggers, budgets and authorisation history
+    # survive a Core restart; enforcement still goes through the same gateway.
+    workflow_manager = WorkflowManager(permission_gateway=gateway, store=WorkflowStore(db_path))
+
+    # Voice: injected real providers or explicitly labelled mocks (never a
+    # mock presented as a real connected component).
+    if voice_stt is not None:
+        _require_real_provider(voice_stt, "voice_stt")
+        if not callable(getattr(voice_stt, "transcribe", None)):
+            raise ProviderConfigurationError("voice_stt must implement transcribe(audio)")
+    if voice_tts is not None:
+        _require_real_provider(voice_tts, "voice_tts")
+        if not all(
+            callable(getattr(voice_tts, name, None)) for name in ("speak", "stop", "health_check")
+        ):
+            raise ProviderConfigurationError(
+                "voice_tts must implement speak(text), stop() and health_check()"
+            )
+    voice_manager = VoiceManager(
+        stt=voice_stt if voice_stt is not None else MockSTTProvider(),
+        tts=voice_tts if voice_tts is not None else MockTTSProvider(),
+    )
+
+    delegation: Any = delegation_provider
+    if delegation is not None:
+        _require_real_provider(delegation, "delegation_provider")
+        delegation = _delegation_with_gateway(delegation, gateway)
+    else:
+        delegation = MockDelegationProvider()  # explicitly labelled mock state
+    delegation_manager = DelegationManager(provider=delegation)
+
+    gaming_manager = None
+    if gaming_session is not None:
+        _require_real_provider(gaming_session, "gaming_session")
+        gaming_manager = GamingManager(
+            selected_window=str(getattr(gaming_session, "selected_window", "") or "")
+        )
+        # GamingManager owns episode state; the injected session owns the real
+        # selected-window capture/input boundary.
+        gaming_manager.session = gaming_session
+
+    # Default-deny: without an explicit configuration no command may run.
+    effective_automation_config = automation_config
+    if (
+        effective_automation_config is None
+        and provider_config is not None
+        and provider_config.automation.is_configured()
+    ):
+        effective_automation_config = automation_config_from_providers(
+            provider_config, permission_gateway=gateway
+        )
+    if effective_automation_config is None:
+        automation_service = None
+    else:
+        if getattr(effective_automation_config, "permission_gateway", None) is None:
+            # Use the Core gateway so every side effect is gated.
+            effective_automation_config = replace(
+                effective_automation_config, permission_gateway=gateway
+            )
+        try:
+            automation_service = create_automation_service(effective_automation_config)
+        except ValueError:
+            # Empty roots/allowlist remain an honest "not configured" state.
+            automation_service = None
+
+    model_manager = ModelManager(host=model_host) if model_host is not None else ModelManager()
+    trainer_connector = (
+        RealTrainerConnector(transport=trainer_transport) if trainer_transport is not None else None
+    )
+    held_out_evaluator = (
+        HeldOutEvaluator(evaluation_fn=evaluation_fn) if evaluation_fn is not None else None
+    )
+    learning_manager = LearningManager(
+        store=LearningStore(db_path),
+        connector=trainer_connector,
+    )
+    if held_out_evaluator is not None:
+        # LearningManager consumes metrics, not an evaluator; attach the only
+        # real evaluator so callers can find it, without fabricating results.
+        learning_manager.held_out_evaluator = held_out_evaluator
     hardware_manager = HardwareManager()
     return CoreServices(
         permission_gateway=gateway,
@@ -104,10 +323,16 @@ def build_default_services(
         model_manager=model_manager,
         capability_registry=registry,
         agent=agent,
-        learning_manager=LearningManager(),
+        learning_manager=learning_manager,
         memory_manager=MemoryManager(MemoryStore(db_path)),
         hardware_manager=hardware_manager,
         project_manager=ProjectManager(),
+        workflow_manager=workflow_manager,
+        automation_service=automation_service,
+        held_out_evaluator=held_out_evaluator,
+        voice_manager=voice_manager,
+        delegation_manager=delegation_manager,
+        gaming_manager=gaming_manager,
     )
 
 

@@ -37,6 +37,11 @@ def _clear_layout(layout: QLayout) -> None:
             continue
         widget = item.widget()
         if widget is not None:
+            # deleteLater alone leaves the widget visible at its old geometry
+            # until the deferred-delete event is processed, producing ghost
+            # text over fresh content. Remove it from the visual tree now.
+            widget.setParent(None)
+            widget.hide()
             widget.deleteLater()
             continue
         child = item.layout()
@@ -104,23 +109,31 @@ class CommandCentrePage(QWidget):
 
         tasks_card = Card(
             "Active tasks",
-            "Rows created by simulated submissions. Nothing here has executed.",
+            "Authoritative tasks from Orion Core; simulated until a real planner is connected.",
             self,
         )
         self._tasks_box = tasks_card.body_layout()
         middle.addWidget(tasks_card, 3)
 
-        events_card = Card("Recent events", "Newest first. Authoritative state is mock.", self)
+        events_card = Card(
+            "Recent events",
+            "Newest first. Events are notifications; Core state is authoritative.",
+            self,
+        )
         self._events_box = events_card.body_layout()
         middle.addWidget(events_card, 2)
 
         outer.addLayout(middle, 1)
 
-        composer_card = Card("Objective", "Phase 1 accepts text only, and executes nothing.", self)
+        composer_card = Card(
+            "Objective",
+            "Objectives run through the resident agent and durable task engine.",
+            self,
+        )
         self._composer = QPlainTextEdit(self)
         self._composer.setObjectName("Composer")
         self._composer.setPlaceholderText(
-            "Describe the outcome you want. Submissions are recorded locally as simulated."
+            "Describe the outcome you want. Execution is simulated until a real model is connected."
         )
         self._composer.setFixedHeight(84)
         self._composer.setTabChangesFocus(True)
@@ -200,7 +213,7 @@ class CommandCentrePage(QWidget):
     def _render_tasks(self, tasks: tuple[TaskSummary, ...]) -> None:
         _clear_layout(self._tasks_box)
         if not tasks:
-            empty = QLabel("No tasks. The task engine arrives in Phase 4.", self)
+            empty = QLabel("No objectives yet. Submit one below to create a task.", self)
             empty.setProperty("role", "muted")
             empty.setWordWrap(True)
             self._tasks_box.addWidget(empty)

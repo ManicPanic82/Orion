@@ -28,7 +28,7 @@ def test_agent_activity_vm_returns_real_tasks(tmp_path: Path) -> None:
     vm = AgentActivityViewModel(provider)
     assert vm.tasks() == ()
     snapshot = vm.snapshot()
-    assert snapshot.is_mock is False
+    assert snapshot.is_mock is True
 
 
 def test_resident_ai_vm_submits_and_logs() -> None:
@@ -40,7 +40,7 @@ def test_resident_ai_vm_submits_and_logs() -> None:
     assert vm.can_send("   ") is False
     result = vm.send("echo hello", str(uuid.uuid4()))
     assert result.accepted is True
-    assert result.simulated is False
+    assert result.simulated is True
     messages = vm.messages()
     assert [role for role, _ in messages] == ["user", "agent"]
     assert messages[0][1] == "echo hello"
@@ -74,7 +74,7 @@ def test_model_manager_vm_reports_status_and_profiles(tmp_path: Path) -> None:
 def test_projects_vm_lists_and_registers(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     root.mkdir()
-    services = build_default_services()
+    services = build_default_services(db_path=tmp_path / "projects.db")
     vm = ProjectsViewModel(services.project_manager)
 
     project = vm.register_project("demo", str(root))
@@ -84,7 +84,7 @@ def test_projects_vm_lists_and_registers(tmp_path: Path) -> None:
 
     # A rejected registration (outside allowed roots — none configured, so try
     # a non-existent root instead) returns None and logs a warning.
-    services2 = build_default_services()
+    services2 = build_default_services(db_path=tmp_path / "projects2.db")
     vm2 = ProjectsViewModel(services2.project_manager)
     assert vm2.register_project("missing", str(tmp_path / "does-not-exist")) is None
 
@@ -92,6 +92,7 @@ def test_projects_vm_lists_and_registers(tmp_path: Path) -> None:
 def test_experience_learning_vm_lists_empty_pipelines(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
     vm = ExperienceLearningViewModel(services.experience_recorder, services.learning_manager)
+    assert vm.is_mock is True
     assert vm.experiences() == []
     assert vm.datasets() == []
     assert vm.runs() == []

@@ -5,11 +5,13 @@ from __future__ import annotations
 import datetime
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from orion.config.paths import app_data_dir
-from orion.core.events import EventStream
 from orion.tasks.models import Objective, Task, TaskState, TaskStep, TaskStepState
+
+if TYPE_CHECKING:
+    from orion.core.events import EventStream
 from orion.tasks.repository import SQLiteTaskRepository, TaskRepository
 from orion.tasks.state_machine import transition_step, transition_task
 
@@ -21,6 +23,12 @@ class TaskManager:
         events: EventStream | None = None,
         db_path: str | Path | None = None,
     ) -> None:
+        # Import at call time, not module scope: importing orion.core.events
+        # initialises the orion.core package, whose composition root imports the
+        # agent, which in turn imports this module. A module-level import makes
+        # `from orion.agent import ResidentAgent` fail in a fresh interpreter.
+        from orion.core.events import EventStream
+
         # Durable by default: task history survives process restarts.
         self._repository = repository or SQLiteTaskRepository(
             db_path if db_path is not None else app_data_dir() / "orion.db"

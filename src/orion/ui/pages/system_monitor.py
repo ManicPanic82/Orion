@@ -60,6 +60,18 @@ class SystemMonitorPage(QWidget):
             self._telemetry_lines.append(value)
         outer.addWidget(telemetry_card)
 
+        capability_card = Card(
+            "Capability validation",
+            "Observations only. Presence is not compatibility or measured support.",
+            self,
+        )
+        self._capability_label = QLabel("", capability_card)
+        self._capability_label.setObjectName("CapabilitySummary")
+        self._capability_label.setProperty("role", "muted")
+        self._capability_label.setWordWrap(True)
+        capability_card.add_widget(self._capability_label)
+        outer.addWidget(capability_card)
+
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch(1)
@@ -93,3 +105,19 @@ class SystemMonitorPage(QWidget):
             self._telemetry_lines[1].setText(f"{latest.vram_used_mb:.0f}")
             self._telemetry_lines[2].setText(f"{latest.ram_total_mb:.0f}")
             self._telemetry_lines[3].setText(f"{latest.ram_used_mb:.0f}")
+
+        capability = self._vm.capability()
+        validation = capability.validation
+        modules = ", ".join(
+            f"{name}={'yes' if present else 'no'}"
+            for name, present in sorted(capability.modules.items())
+        )
+        self._capability_label.setText(
+            f"Device discovery: {capability.backend.device_discovery}\n"
+            f"Modules found: {modules or 'none checked'}\n"
+            f"GTX 980 Maxwell: {validation.gtx_980_maxwell}; "
+            f"GTX 1660 training: {validation.gtx_1660_training_connector}\n"
+            f"Inference benchmarks: {validation.inference_benchmarks}; "
+            f"Sustained operation: {validation.sustained_operation}\n"
+            f"Probe: {capability.backend.reason[:200]}"
+        )

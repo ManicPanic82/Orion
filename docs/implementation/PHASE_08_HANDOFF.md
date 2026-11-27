@@ -12,6 +12,13 @@ Implemented learning pipeline:
 - Candidate evaluation.
 - User-approved promotion and rollback metadata.
 
+## Status update (2026-11-26, post-review repair)
+
+`MockTrainerConnector` is explicitly labelled `is_mock`, `LearningManager`
+exposes that flag, and the Experience & Learning page states that training runs
+and metrics are simulated. Datasets, runs, evaluations and promotions remain
+in-memory; a real trainer connector is still outstanding.
+
 ## Validation
 
 - `.\.venv\Scripts\python.exe -m pytest` → 212 passed.

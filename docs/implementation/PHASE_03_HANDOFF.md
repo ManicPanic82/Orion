@@ -36,3 +36,21 @@ Implemented the Model Manager and Model Profile vertical slice:
 - No real inference backend or hardware validation; mock host only.
 - Profile persistence uses JSON repositories; SQLite migrations remain a later phase.
 - UI remains a client of mock state; Core client wiring is deferred.
+
+## Integration update (2026-11-27)
+
+The historical limitations above describe the original phase branch. Current state:
+
+- The Model Manager page is wired to real Core state. A labelled mock profile is
+  registered only when the host is itself a mock; a real host never receives it.
+- `ModelPlanner` and `RealLocalModelHost` are opt-in, availability-checked
+  boundaries behind injected callables. `probe_local_backend` remains
+  conservative: module presence alone never becomes an availability claim, and
+  all hardware validation markers stay `unvalidated` (ADR-015).
+- Import-order regression fixed: model host adapters import `orion.core.health`
+  at call time, so `import orion.models` works before `import orion.core`.
+- No inference backend, adapter, CUDA package or GPU compatibility was tested.
+
+Verification: full suite `.\.venv\Scripts\python.exe -m pytest -q` → **619 passed**;
+`.\.venv\Scripts\python.exe -m ruff check .` → all checks passed. See
+`docs/implementation/TESTING.md` and ADR-012/ADR-015.

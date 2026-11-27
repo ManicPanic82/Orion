@@ -1,0 +1,500 @@
+"""Typed loopback API client for Orion Core.
+
+The Workstation uses this client to operate as a *client* of a separately
+running Orion Core. It enforces loopback-only URLs, sends a bearer token on
+every request, carries correlation and idempotency identifiers, and converts
+responses into validated dataclasses. Events are consumed as notifications:
+after a disconnect the caller reloads :meth:`CoreApiClient.snapshot` and treats
+that authoritative ledger as the truth.
+
+No persistent socket is kept between calls (``urllib`` opens and closes one per
+request), so :meth:`CoreApiClient.close` only invalidates the client. The Core
+API server owns and closes its listening socket in ``OrionApiServer.stop()``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+from orion.core.api import (
+    DEFAULT_EVENT_PAGE,
+    EVENTS_PATH,
+    HEALTH_PATH,
+    LOOPBACK_HOSTS,
+    MAX_EVENT_PAGE,
+    MAX_ID_LENGTH,
+    MAX_OBJECTIVE_LENGTH,
+    OBJECTIVES_PATH,
+    SCHEMA_VERSION,
+    SNAPSHOT_PATH,
+)
+from orion.core.events import EventPage, OrionEvent
+
+__all__ = [
+    "ApiEvent",
+    "CoreApiAuthError",
+    "CoreApiClient",
+    "CoreApiConflictError",
+    "CoreApiConfigError",
+    "CoreApiError",
+    "CoreApiProtocolError",
+    "CoreApiTransportError",
+    "CoreApiUnavailableError",
+    "CoreApiValidationError",
+    "HealthCheckRecord",
+    "HealthStatus",
+    "Snapshot",
+    "TaskRecord",
+    "TaskStepRecord",
+]
+
+
+DEFAULT_TIMEOUT = 5.0
+MAX_ATTEMPTS = 3
+
+
+class CoreApiError(Exception):
+    """Base typed error for the Core API client."""
+
+    def __init__(self, code: str, message: str | None = None, *, status: int | None = None) -> None:
+        resolved = message or code
+        super().__init__(resolved)
+        self.code = code
+        self.message = resolved
+        self.status = status
+
+
+class CoreApiConfigError(CoreApiError, ValueError):
+    """The client was configured with an unsafe or incomplete endpoint."""
+
+
+class CoreApiTransportError(CoreApiError):
+    """The Core could not be reached, or the client was closed."""
+
+
+class CoreApiProtocolError(CoreApiError):
+    """The Core returned a response that does not match the API contract."""
+
+
+class CoreApiAuthError(CoreApiError):
+    """The bearer token was missing, invalid, or not authorised."""
+
+
+class CoreApiValidationError(CoreApiError):
+    """A request was rejected by client-side or server-side validation."""
+
+
+class CoreApiConflictError(CoreApiError):
+    """An idempotency key was reused with a different payload."""
+
+
+class CoreApiUnavailableError(CoreApiError):
+    """Core is running but the requested operation is unavailable."""
+
+
+@dataclass(frozen=True, slots=True)
+class HealthCheckRecord:
+    name: str
+    status: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class HealthStatus:
+    status: str
+    state: str
+    checks: tuple[HealthCheckRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStepRecord:
+    step_id: str
+    capability_id: str
+    state: str
+    outcome: str | None
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRecord:
+    task_id: str
+    objective_id: str
+    title: str
+    state: str
+    started_at: str | None
+    finished_at: str | None
+    result_summary: str | None
+    failure_code: str | None
+    steps: tuple[TaskStepRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ApiEvent:
+    event_id: str
+    sequence: int
+    type: str
+    payload: dict[str, object]
+    timestamp: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    schema_version: int
+    state: str
+    status: str
+    version: str
+    agent_mock: bool
+    agent_detail: str
+    model_mock: bool
+    model_state: str
+    tasks: tuple[TaskRecord, ...]
+    event_cursor: int
+    latest_sequence: int
+
+
+class CoreApiClient:
+    """Authenticated, typed client for the loopback Orion Core API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        token: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_attempts: int = MAX_ATTEMPTS,
+    ) -> None:
+        parts = urlsplit(base_url)
+        if parts.scheme != "http" or parts.hostname not in LOOPBACK_HOSTS:
+            raise CoreApiConfigError("Core API URL must be an http loopback URL")
+        if parts.username is not None or parts.password is not None:
+            raise CoreApiConfigError("Core API URL must not embed credentials")
+        if parts.port is None:
+            raise CoreApiConfigError("Core API URL must include a port")
+        if parts.path not in {"", "/"} or parts.query or parts.fragment:
+            raise CoreApiConfigError("Core API URL must not include a path or query")
+        if not isinstance(token, str) or not token.strip():
+            raise CoreApiConfigError("Core API token must be a non-empty string")
+        if timeout <= 0:
+            raise CoreApiConfigError("timeout must be positive")
+        if max_attempts < 1:
+            raise CoreApiConfigError("max_attempts must be positive")
+
+        self._base_url = f"http://{parts.hostname}:{parts.port}"
+        self._token = token
+        self._timeout = timeout
+        self._max_attempts = max_attempts
+        self._closed = False
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def close(self) -> None:
+        """Invalidate the client; no socket is held between requests."""
+        self._closed = True
+
+    # -- operations --------------------------------------------------------
+
+    def health(self) -> HealthStatus:
+        payload = self._request("GET", HEALTH_PATH)
+        checks = payload.get("checks")
+        if not isinstance(checks, list):
+            raise CoreApiProtocolError("health.checks must be a list")
+        return HealthStatus(
+            status=_as_str(payload, "status"),
+            state=_as_str(payload, "state"),
+            checks=tuple(
+                HealthCheckRecord(
+                    name=_as_str(item, "name", context="health check"),
+                    status=_as_str(item, "status", context="health check"),
+                    detail=_as_str(item, "detail", context="health check"),
+                )
+                for item in _objects(checks, context="health check")
+            ),
+        )
+
+    def snapshot(self) -> Snapshot:
+        payload = self._request("GET", SNAPSHOT_PATH)
+        schema = _as_int(payload, "schema_version")
+        if schema != SCHEMA_VERSION:
+            raise CoreApiProtocolError(f"unsupported snapshot schema version: {schema}")
+        agent = _as_object(payload, "agent")
+        model = _as_object(payload, "model")
+        events = _as_object(payload, "events")
+        tasks = payload.get("tasks")
+        if not isinstance(tasks, list):
+            raise CoreApiProtocolError("snapshot.tasks must be a list")
+        return Snapshot(
+            schema_version=schema,
+            state=_as_str(payload, "state"),
+            status=_as_str(payload, "status"),
+            version=_as_str(payload, "version"),
+            agent_mock=_as_bool(agent, "mock"),
+            agent_detail=_as_str(agent, "detail"),
+            model_mock=_as_bool(model, "mock"),
+            model_state=_as_str(model, "state"),
+            tasks=tuple(_parse_task(item) for item in _objects(tasks, context="task")),
+            event_cursor=_as_int(events, "cursor"),
+            latest_sequence=_as_int(events, "latest_sequence"),
+        )
+
+    def events(self, *, after: int = 0, limit: int = DEFAULT_EVENT_PAGE) -> EventPage:
+        if after < 0 or not 1 <= limit <= MAX_EVENT_PAGE:
+            raise CoreApiValidationError("invalid event cursor or page size")
+        payload = self._request(
+            "GET", EVENTS_PATH, query={"after": str(after), "limit": str(limit)}
+        )
+        raw_events = payload.get("events")
+        if not isinstance(raw_events, list):
+            raise CoreApiProtocolError("events must be a list")
+        parsed: list[OrionEvent] = []
+        for item in _objects(raw_events, context="event"):
+            timestamp = _as_str(item, "timestamp", context="event")
+            try:
+                moment = datetime.fromisoformat(timestamp)
+            except ValueError as error:
+                raise CoreApiProtocolError("event timestamp is not ISO-8601") from error
+            event_payload = item.get("payload")
+            if not isinstance(event_payload, dict):
+                raise CoreApiProtocolError("event.payload must be an object")
+            parsed.append(
+                OrionEvent(
+                    event_id=_as_str(item, "event_id", context="event"),
+                    sequence=_as_int(item, "sequence", context="event"),
+                    type=_as_str(item, "type", context="event"),
+                    payload=dict(event_payload),
+                    timestamp=moment,
+                )
+            )
+        return EventPage(
+            events=tuple(parsed),
+            next_cursor=_as_int(payload, "next_cursor"),
+            latest_sequence=_as_int(payload, "latest_sequence"),
+            gap=_as_bool(payload, "gap"),
+        )
+
+    def submit_objective(
+        self, request: str, *, request_id: str, idempotency_key: str | None = None
+    ) -> TaskRecord:
+        if not isinstance(request, str) or not request.strip():
+            raise CoreApiValidationError("request must be a non-empty string")
+        if len(request) > MAX_OBJECTIVE_LENGTH:
+            raise CoreApiValidationError("request exceeds the allowed length")
+        resolved_id = _identifier(request_id)
+        key = idempotency_key or resolved_id
+        body: dict[str, Any] = {"request": request, "request_id": resolved_id}
+        if idempotency_key is not None:
+            body["idempotency_key"] = _identifier(idempotency_key)
+        payload = self._request(
+            "POST", OBJECTIVES_PATH, body=body, idempotency_key=key, request_id=resolved_id
+        )
+        return _parse_task(payload)
+
+    def run_task(
+        self, task_id: str, *, request_id: str | None = None, idempotency_key: str | None = None
+    ) -> TaskRecord:
+        return self._task_action(
+            "run", task_id, request_id=request_id, idempotency_key=idempotency_key
+        )
+
+    def cancel_task(
+        self, task_id: str, *, request_id: str | None = None, idempotency_key: str | None = None
+    ) -> TaskRecord:
+        return self._task_action(
+            "cancel", task_id, request_id=request_id, idempotency_key=idempotency_key
+        )
+
+    def objective_tasks(self, objective_id: str) -> tuple[TaskRecord, ...]:
+        identifier = _identifier(objective_id)
+        payload = self._request("GET", f"{OBJECTIVES_PATH}/{quote(identifier, safe='')}/tasks")
+        tasks = payload.get("tasks")
+        if not isinstance(tasks, list):
+            raise CoreApiProtocolError("tasks must be a list")
+        return tuple(_parse_task(item) for item in _objects(tasks, context="task"))
+
+    # -- internals ---------------------------------------------------------
+
+    def _task_action(
+        self,
+        action: str,
+        task_id: str,
+        *,
+        request_id: str | None,
+        idempotency_key: str | None,
+    ) -> TaskRecord:
+        identifier = _identifier(task_id)
+        resolved_id = _identifier(request_id or uuid.uuid4().hex)
+        key = idempotency_key or f"{action}:{identifier}:{resolved_id}"
+        body: dict[str, Any] = {"task_id": identifier, "request_id": resolved_id}
+        if idempotency_key is not None:
+            body["idempotency_key"] = _identifier(idempotency_key)
+        path = f"{OBJECTIVES_PATH}/{quote(identifier, safe='')}/{action}"
+        payload = self._request(
+            "POST", path, body=body, idempotency_key=key, request_id=resolved_id
+        )
+        return _parse_task(payload)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        query: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self._closed:
+            raise CoreApiTransportError("client is closed")
+        url = self._base_url + path
+        if query:
+            url += "?" + urlencode(query)
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/json",
+            "X-Request-ID": request_id or uuid.uuid4().hex,
+            "X-Schema-Version": str(SCHEMA_VERSION),
+        }
+        data: bytes | None = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(data))
+            headers["Idempotency-Key"] = idempotency_key or _fingerprint(method, path, body)
+        request = Request(url, data=data, headers=headers, method=method)
+
+        # GETs and operations carrying an idempotency key are safe to retry on
+        # a transport failure. Other POSTs are never blindly replayed.
+        attempts = self._max_attempts if method == "GET" or idempotency_key is not None else 1
+        for attempt in range(attempts):
+            try:
+                with urlopen(request, timeout=self._timeout) as response:
+                    return _decode(response.read())
+            except HTTPError as error:
+                raise _http_error(error.code, _decode(error.read())) from error
+            except (URLError, TimeoutError, OSError) as error:
+                if attempt + 1 >= attempts:
+                    raise CoreApiTransportError(
+                        f"Core API unreachable: {type(error).__name__}"
+                    ) from error
+                time.sleep(0.01 * (attempt + 1))
+        raise CoreApiTransportError("Core API request failed")  # pragma: no cover - defensive
+
+
+def _fingerprint(method: str, path: str, body: dict[str, Any]) -> str:
+    """Stable derived header for POSTs without a caller-supplied key."""
+    canonical = json.dumps({"method": method, "path": path, "body": body}, sort_keys=True)
+    return "auto-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
+def _decode(raw: bytes) -> dict[str, Any]:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CoreApiProtocolError("Core API returned invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise CoreApiProtocolError("Core API response must be a JSON object")
+    return payload
+
+
+def _http_error(status: int, payload: dict[str, Any]) -> CoreApiError:
+    code = str(payload.get("error", "api_error"))
+    message = str(payload.get("message", code))
+    if status in (401, 403):
+        return CoreApiAuthError(code, message, status=status)
+    if status in (400, 413, 415, 422):
+        return CoreApiValidationError(code, message, status=status)
+    if status == 409:
+        return CoreApiConflictError(code, message, status=status)
+    if status in (503, 504):
+        return CoreApiUnavailableError(code, message, status=status)
+    return CoreApiError(code, message, status=status)
+
+
+def _identifier(value: object) -> str:
+    if not isinstance(value, str) or not value or len(value) > MAX_ID_LENGTH:
+        raise CoreApiValidationError("identifier must be a bounded string")
+    if any(character.isspace() or ord(character) < 32 for character in value):
+        raise CoreApiValidationError("identifier contains invalid characters")
+    return value
+
+
+def _as_object(payload: dict[str, Any], key: str) -> dict[str, Any]:
+    value = payload.get(key)
+    if not isinstance(value, dict):
+        raise CoreApiProtocolError(f"{key} must be an object")
+    return value
+
+
+def _objects(values: list[object], *, context: str) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for value in values:
+        if not isinstance(value, dict):
+            raise CoreApiProtocolError(f"{context} entry must be an object")
+        result.append(value)
+    return result
+
+
+def _as_str(payload: dict[str, Any], key: str, *, context: str = "response") -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise CoreApiProtocolError(f"{context}.{key} must be a string")
+    return value
+
+
+def _as_int(payload: dict[str, Any], key: str, *, context: str = "response") -> int:
+    value = payload.get(key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise CoreApiProtocolError(f"{context}.{key} must be an integer")
+    return value
+
+
+def _as_bool(payload: dict[str, Any], key: str, *, context: str = "response") -> bool:
+    value = payload.get(key)
+    if not isinstance(value, bool):
+        raise CoreApiProtocolError(f"{context}.{key} must be a boolean")
+    return value
+
+
+def _optional_str(payload: dict[str, Any], key: str, *, context: str) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CoreApiProtocolError(f"{context}.{key} must be a string or null")
+    return value
+
+
+def _parse_task(payload: dict[str, Any]) -> TaskRecord:
+    steps = payload.get("steps")
+    if not isinstance(steps, list):
+        raise CoreApiProtocolError("task.steps must be a list")
+    return TaskRecord(
+        task_id=_as_str(payload, "task_id", context="task"),
+        objective_id=_as_str(payload, "objective_id", context="task"),
+        title=_as_str(payload, "title", context="task"),
+        state=_as_str(payload, "state", context="task"),
+        started_at=_optional_str(payload, "started_at", context="task"),
+        finished_at=_optional_str(payload, "finished_at", context="task"),
+        result_summary=_optional_str(payload, "result_summary", context="task"),
+        failure_code=_optional_str(payload, "failure_code", context="task"),
+        steps=tuple(
+            TaskStepRecord(
+                step_id=_as_str(step, "step_id", context="task step"),
+                capability_id=_as_str(step, "capability_id", context="task step"),
+                state=_as_str(step, "state", context="task step"),
+                outcome=_optional_str(step, "outcome", context="task step"),
+                error=_optional_str(step, "error", context="task step"),
+            )
+            for step in _objects(steps, context="task step")
+        ),
+    )

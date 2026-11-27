@@ -28,6 +28,71 @@ learns from approved examples, and safely continues without the user managing
 individual subsystems. The foundation for that milestone is now in place; the
 wiring and end-to-end acceptance are outstanding (details below).
 
+## Post-review repair pass (2026-11-26)
+
+A follow-up code review found four high-priority defects in the integrated
+foundation. All four are fixed and covered by tests:
+
+1. **Import cycle** — `orion.agent → tasks → core → services → agent` made
+   `from orion.agent import ResidentAgent` fail in a fresh interpreter. The
+   `EventStream` import in `tasks/manager.py` is now deferred to call time.
+   `tests/unit/test_import_cycles.py` imports agent/tasks first in clean
+   subprocesses; `pytest tests/unit` now collects and passes.
+2. **Non-durable permission state** — `PermissionGateway` now accepts an
+   optional `PermissionStore` (SQLite) for grants, approvals and audit. It is
+   wired into `build_default_services`, rehydrates on startup, and fails closed
+   on unreadable/corrupt state or persistence failure. Tests:
+   `tests/unit/test_permission_store.py`.
+3. **Fabricated health / mock labelling** — Core health checks now probe real
+   state (task store, experience store, gateway audit, planner identity,
+   lifecycle state) instead of returning constant `OK`. `CoreStateProvider`
+   reports `is_mock=True`, `StatusKind.MOCK` and `simulated=True` while the
+   planner/model host are mocks; the status-bar MOCK badge is provider-driven.
+   The mock trainer is labelled and the Evolution page states that runs and
+   metrics are simulated. Tests: `test_core_health_probes.py`,
+   updated `test_core_state_provider.py` and `test_ui_viewmodels.py`.
+4. **Unenforced capability timeout** — `CapabilityExecutor` now runs handlers
+   on a bounded worker, applies `min(step.timeout_s, capability.timeout_s)` and
+   returns `error_code="timeout"` with honest "may still be running" details.
+   Tests: `tests/unit/test_capability_timeout.py`.
+
+Also fixed: `OrionApiServer.stop()` now calls `server_close()` so each Core
+start/stop releases its loopback socket; the Core integration test uses a
+request id and a bounded retry for transient Windows loopback resets. A
+caller-supplied `decide(mode=...)` can no longer weaken a configured
+`RESTRICTED` policy (`tests/unit/test_permission_store.py`).
+
+Evidence after this pass: `pytest -q` **365 passed**,
+`pytest -q tests/unit` **324 passed**, `ruff check .` clean,
+`smoke_launch.py --offscreen` exit 0 with a real 1440x900 window.
+
+### GUI test pass (2026-11-26)
+
+The real Workstation window was opened on the Windows platform and driven
+through every implemented page with screenshots captured for visual inspection.
+The GUI surfaced three further runtime defects, all fixed:
+
+- The application bootstrap never started the state provider, so Orion Core's
+  health checks and mock model profile were never initialised. Bootstrap now
+  calls `MainWindow.start_provider()` and connects `stop_provider()` to
+  `aboutToQuit`. The Model Manager now shows `READY (mock)` and the `mock-base`
+  profile.
+- Reused pages were only refreshed at construction. Navigation now refreshes
+  the activated page; Agent Activity and Experience & Learning show tasks and
+  episodes created elsewhere in the app.
+- `CommandCentrePage._clear_layout()` used `deleteLater()` alone, leaving stale
+  empty-state labels painted over fresh content. Widgets are now hidden and
+  unparented immediately. Outdated Phase 1 copy ("executes nothing", "task
+  engine arrives in Phase 4") was replaced with accurate descriptions.
+
+GUI evidence: two objectives submitted (Command Centre + Resident AI), both
+`completed` in the durable task engine; two experiences recorded; settings
+severity change persisted to disk; MOCK badge and agent/model status visible;
+all nine pages screenshotted. New Qt coverage: `tests/qt/test_runtime_wiring.py`.
+
+The remaining work listed below (real providers, independent Core service,
+durable learning state, approvals UI, real hardware validation) is unchanged.
+
 ## Security repair pass (acceptance criteria met)
 
 ### 1. Automation permission bypass
@@ -151,16 +216,16 @@ branch semantics vs their clean tip — newest wins):
 | **Resident Agent ↔ Task Engine** | **CONNECTED** | `CoreServices.agent` = `ResidentAgent(task_manager, executor, experience_recorder)`; agent writes go through manager APIs (`update_task`/`update_step`); `run_task`/`cancel_task` available on `OrionCore`. |
 | **Objective pipeline** | **WIRED (E2E-tested)** | POST `/objectives` → `submit_and_create_task` → `run_task` → gateway-gated executor → durable task/experience. See `tests/unit/test_core_integration.py`. |
 | **Model Manager / real model host** | Wired path, mock host | Mock profile registered + loaded at `OrionCore.start()`; health check `"model"` reports OK; real backends land in Phase 3/15. |
-| **Memory** | Wired | `CoreServices.memory_manager` (SQLite `MemoryStore`). |
+| **Memory** | Wired + UI | `CoreServices.memory_manager` (SQLite `MemoryStore`) behind the Memory page: filtered inspection, correction, soft/permanent deletion, capture pause and JSON export. Restore is not exposed. |
 | **Tasks** | Wired (durable) | `SQLiteTaskRepository` default; `TaskManager` durable. |
 | **Experience** | Wired + durable | `SQLiteExperienceStore`; agent captures episodes via `_capture_experience` (E2E-verified). |
 | **Learning / Evolution** | Wired | `CoreServices.learning_manager`; promotion requires evaluation (repaired). |
-| **Voice** | Mock only | Phase 9 mock STT/TTS by design. |
-| **Automation** | Hardened, not wired | Executor semantics now fail-closed; no production caller changes. |
+| **Voice** | UI + mock providers | Voice page reports real mic/health state; default STT/TTS are labelled MOCK; real providers require injection. |
+| **Automation** | Default-deny, configured surface | Executor hardened; roots/allowlist configurable in `providers.json`; no command permitted without gateway approval. |
 | **Project Intelligence** | Hardened | Root validation + deterministic test command request. |
-| **Gaming / Visual** | Mock only | Phase 14 early slice. |
-| **Delegation** | Mock only | Phase 12 adapter by design. |
-| **Workflows** | Early | Phase 13 primitives. |
+| **Gaming / Visual** | UI + adapter boundary | Gaming page reports UNAVAILABLE until a real selected-window session is injected. |
+| **Delegation** | UI + gateway-bound boundary | Default provider labelled MOCK; no external transport; returned work needs an explicit verifier. |
+| **Workflows** | Durable and gated | SQLite-backed reviewed state, budgets and audit; no capability invoked by authorisation. |
 | **Hardware** | Partial | Inventory now real (PowerShell); benchmarks/telemetry still recorded objects. |
 | **Model Profiles (Phase 3)** | Wired, mock host | Mock host by design until Phase 3/15. |
 | **Phase 4 UI (Resident AI chat + Agent Activity)** | **CONNECTED** | Composer/Resident AI page, Agent Activity page (real task list from the Core task engine). |
@@ -168,10 +233,10 @@ branch semantics vs their clean tip — newest wins):
 | **Phase 11 UI (Projects page)** | **CONNECTED** | Project registry + evidence-based briefing via `ProjectManager`. |
 | **Phases 7–8 UI (Experience & Learning page)** | **CONNECTED** | Experiences, datasets, training runs, promotions from the recorders/managers. |
 | **Phase 15 UI (System Monitor page)** | **CONNECTED** | Real inventory + telemetry from the `HardwareManager` (PowerShell collection). |
-| **Voice (Phase 9 UI)** | Mock only | Phase 9 mock STT/TTS by design. |
-| **Delegation (Phase 12 UI)** | Not built | Outstanding. |
-| **Workflows (Phase 13 UI)** | Early (primitives only) | Outstanding. |
-| **Gaming (Phase 14 UI)** | Not built | Outstanding. |
+| **Voice (Phase 9 UI)** | CONNECTED (MOCK providers) | Voice page shows mic/health state; no transcript or spoken text is displayed. |
+| **Delegation (Phase 12 UI)** | CONNECTED (MOCK provider) | Delegation page shows recorded handoffs and bounded metadata. |
+| **Workflows (Phase 13 UI)** | CONNECTED + DURABLE | Procedures, goals, budgets and audit survive restart. |
+| **Gaming (Phase 14 UI)** | CONNECTED (UNAVAILABLE) | Gaming page states why no real capture session exists. |
 
 ## End-to-end acceptance target (user's milestone)
 
@@ -241,32 +306,233 @@ Git facts:
 - Merge: `origin/security-followup-repairs`, `origin/security/follow-up-hardening`, `origin/security/follow-up-hardening-clean` → `phase-11-15-remaining`.
 - No pushes, merges into other branches, or branch changes beyond this work.
 
-## Known limitations and unimplemented items
+## All-fixes pass (2026-11-26)
 
-- UI ↔ Core wiring: the Workstation still uses `MockStateProvider`; the Core
-  API client is not connected in the UI.
-- Real model host: still mock (`src/orion/models/host.py`, `src/orion/model_manager/`).
-- Voice, Gaming, Delegation: mock/early by design (Phases 9, 12, 14).
-- Hardware telemetry/benchmarks: recorded objects, not measured; GTX 980 and
-  GTX 1660 hardware validation still outstanding.
-- Phase 2 note: commit `39d58cc` mentions a "pre-existing supervisor test
-  failure"; no dedicated Phase 2 handoff existed — created
-  `docs/implementation/PHASE_02_HANDOFF.md`.
-- README's "Phase 15 implemented / all targeted phases implemented" claim is
-  outdated: updated to "Phases 1–15 have implementation foundations;
-  integration and acceptance validation outstanding".
-- Phase 11–14 handoffs contain only test/lint claims: status-update notes were
-  added pointing to this report.
-- `origin/security-follow-up-hardening` and `origin/security-follow-up-hardening-clean`
-  remain on the remote (not deleted).
+Four disjoint workstreams were completed and integrated:
+
+- **Durability and enforcement:** `LearningStore` persists datasets, runs,
+  evaluations and promotions with namespaced migrations and fail-closed load;
+  `WorkflowManager` enforces stored permissions, budgets, scopes, triggers,
+  quiet hours and stop controls through the permission gateway;
+  `AutomationService` is a default-deny, audited facade over the hardened
+  executor. Core composes all three; automation is `None` until explicit roots
+  and an executable allowlist are configured.
+- **UI:** Approvals, Automation and Workflows pages with Qt-free view models
+  and honest `UNAVAILABLE` states. Navigation exposes them; MainWindow builds
+  them and refreshes pages on activation.
+- **Independent Core (ADR-011):** typed authenticated loopback client,
+  `/snapshot` and `/events` resync endpoints, idempotency keys, standalone Core
+  entry point (`python -m orion.core`), and `--core-mode remote` Workstation
+  mode. Remote mode deliberately refuses direct service access; pages needing
+  in-process services show an honest unavailability page.
+- **Real-provider boundaries:** availability-checked adapters for model host,
+  voice STT/TTS, delegation and gaming with injected transports. No optional
+  dependency is installed and no real hardware/provider support is claimed.
+
+Integration fixes found by runtime testing: the standalone Core entry point
+gained its missing `__main__` guard; learning migrations were namespaced to
+avoid colliding with other stores' `schema_migrations` row; remote-mode
+service lookups and page construction are guarded.
+
+Evidence: `pytest -q` **453 passed**, `ruff check .` clean; GUI harness on the
+Windows platform opened all 12 pages, submitted two objectives and captured
+screenshots; standalone Core + remote Workstation smoke test completed an
+objective through the authenticated API.
+
+## AI integration pass (2026-11-27)
+
+The agent can now be driven by a real model when one is explicitly injected;
+the default remains the labelled mock pipeline.
+
+- `ModelPlanner` (`src/orion/agent/planner_model.py`) implements the existing
+  `Planner` contract with an injected generator or non-mock model host. It
+  parses a bounded JSON plan, rejects unknown capabilities, invalid
+  idempotency and reserved permission keys immediately (no retry, no silent
+  mock fallback), and never widens authority. Errors never echo the prompt.
+- `RealTrainerConnector` (`src/orion/learning/connector_real.py`) implements
+  `TrainerConnector` over an injected transport callable with strict response
+  validation, timeout/cancel handling and no fabricated metrics or artifacts.
+- `HeldOutEvaluator` (`src/orion/learning/evaluator.py`) computes accuracy from
+  actual per-example evaluator results over a registered held-out split and
+  emits manager-compatible metrics; `passed` is still derived by
+  `LearningManager.evaluate_candidate`.
+- `build_default_services()` accepts optional `model_host`, `planner`,
+  `trainer_transport` and `evaluation_fn` injections. `CoreServices` exposes
+  `held_out_evaluator`. Core only registers the placeholder mock profile when
+  the host is itself a mock, so a real host is never handed a mock profile.
+
+Verification: 47 new AI-component unit tests plus 3 composition tests;
+`pytest -q` **503 passed**, `ruff check .` clean. All tests used deterministic
+fakes — no real inference, trainer, benchmark or GPU validation was performed.
+
+## Desktop layer pass (2026-11-27)
+
+- Settings/About now report evidence-based facts from the provider (Core
+  connection/mode, mock vs real inference) and the real persistence stores.
+  Stale Phase 1 claims were removed; mock is never labelled operational.
+- `orion-core` is registered as a console script alongside `orion-workstation`.
+- Standalone Core acquires an OS-level exclusive lock on `<data-dir>/core.lock`
+  before writing token/port files; a second Core exits clearly. Tray menu was
+  inspected and already provides Open/Restore and Quit — no defect found.
+- Live GUI verification caught Settings rows being squeezed to unreadable
+  slivers in a 900px-high window; the page is now scrollable with a regression
+  test asserting labels retain their minimum height.
+
+Verification: `pytest -q` **511 passed**, `ruff check .` clean,
+`python -m orion.core --help` exit 0, live window screenshot captured.
+
+## Memory UI pass (2026-11-27)
+
+- New `Memory` destination (Phase 6) with `MemoryPage` and a Qt-free
+  `MemoryViewModel`, wired to `CoreServices.memory_manager` in embedded mode and
+  to the honest `UnavailablePage` in remote mode.
+- Real operations only: create, update, soft delete, permanent delete after
+  confirmation, capture pause/resume, filtered listing (text, category, scope,
+  superseded) and JSON export to a path the user chooses in a save dialog.
+- Secret-like content is refused by the manager; the message reports the refusal
+  without echoing the content. Soft-deleted records are not listed, matching the
+  manager's retrieval contract.
+- Restore is deliberately absent from the UI because it overwrites the live
+  store; it remains covered by manager-level tests.
+
+Evidence: `tests/unit/test_memory_viewmodel.py` (20 tests) and
+`tests/qt/test_memory_page.py` (13 tests); `pytest -q` **652 passed**;
+`ruff check .` clean; `scripts/smoke_launch.py --page memory` exit 0 with a live
+screenshot at `artifacts/memory-page-live.png` showing `OPERATIONAL`, capture
+enabled and the empty-store state. The offscreen capture
+(`artifacts/memory-page-offscreen.png`) has the known offscreen glyph artefact.
+
+## Known limitations and unimplemented items (updated 2026-11-27)
+
+- The resident pipeline still uses `MockPlanner`, mock capabilities and
+  `MockModelHost` by default. A real planner/trainer/evaluator requires explicit
+  injection and a validated backend; none were configured or tested.
+- Automation has no approved roots or executable allowlist by default, so no
+  command can run until a user configures them in `providers.json`.
+- Voice and delegation have real provider boundaries but no installed runtimes
+  or external transports; labelled mocks remain operational. Gaming has no
+  selected window or OS capture adapter, so it reports UNAVAILABLE.
+- Hardware reporting is observation-only: real inventory plus explicit
+  `unvalidated` markers. No inference benchmark, VRAM profile, GTX 980 Maxwell
+  check or training-connector run was measured. The GTX 1660 environment is
+  untouched.
+- Learning datasets/runs/evaluations/promotions, permissions, tasks, memories,
+  experiences and workflow state are durable. The UI event buffer is in-memory
+  with explicit gap detection; standalone Core now also writes an append-only
+  SQLite notification archive that is **not** used as a resync source.
+- The Memory page exposes inspection, correction, deletion, capture pause and
+  export. Scope exclusion is display-only, and restore is not exposed because it
+  overwrites the live store.
+- Event resync is still poll-based HTTP. DPAPI protects newly created Core
+  tokens on Windows; a plaintext fallback is recorded explicitly in the file.
+- Windows Credential Manager, wake-word/VAD voice, real-time scheduled triggers
+  and a push event stream remain unimplemented.
+
+Resolved since the previous report: Core singleton lock, `orion-core` console
+script, token hardening and the event archive (see Desktop, security and final
+integration passes below).
 
 ## Risks requiring user decisions
 
-- Merging the remote security branches was explicitly authorized ("proceed
-  with all"); the user owns final review.
-- `TaskManager` default is now durable SQLite (`%APPDATA%\Orion\orion.db`);
-  hermetic tests pass explicit in-memory repos.
-- `ExperienceRecorder` remains in-memory by default; `SQLiteExperienceStore`
-  is available via `store=`.
-- Full UI↔Core integration and the E2E acceptance suite remain deferred to a
-  dedicated integration pass.
+- Real-provider validation requires installed runtimes, an approved main-agent
+  transport, an explicitly selected game window, and hardware checks for the
+  GTX 980. None were performed here.
+- Credential Manager integration and running Core in a service account require
+  an explicit security decision; do not run Core elevated.
+- Automation roots/executables, external delegation scope and any real model
+  profile are user-owned policy/configuration decisions. No defaults were
+  invented.
+- Hardware experiments need an approved test plan (backend versions, models,
+  batch sizes, duration and acceptance thresholds) before any claim is made.
+
+## Final integration pass (2026-11-27)
+
+Four disjoint workstreams were implemented and integrated by the orchestrator;
+each verified its own files before the full suite was run. A fifth integration
+change fixed a pre-existing import cycle and added durable workflow state.
+
+### Workstream results
+
+1. **Missing UIs.** Voice, Delegation and Gaming pages with Qt-free view models,
+   navigation entries and refresh-on-activation. All are read-only/control
+   surfaces: Voice and Delegation show explicit `MOCK` with labelled mock
+   providers, Gaming shows `UNAVAILABLE` with a reason when no real selected
+   window session exists. No transcript, spoken text, observation frame,
+   handoff prompt or permission context is displayed.
+2. **Provider opt-in.** `providers.json` holds non-secret descriptors only;
+   implementations are injected programmatically. `EXTERNAL` without matching
+   injections raises `ProviderConfigurationError`. Core composes voice/delegation
+   managers with labelled mocks, gaming only with a real adapter, and rebinds
+   real delegation to the Core gateway.
+3. **Automation and workflow durability.** Approved roots/allowlist are
+   validated defaults-deny and still gateway-gated at execution. Procedures,
+   goals, triggers, goal budgets, authorisation records and briefings are now
+   durable in versioned SQLite (`workflows.store`), restoring exact review state
+   and spent budgets; corrupt state fails closed.
+4. **Security/infrastructure.** Windows DPAPI token storage with an explicitly
+   recorded plaintext fallback and no token logging; standalone Core uses a
+   durable, redacted, append-oriented notification archive while SQLite task /
+   approval stores remain authoritative. Single-Core lock and console script
+   were already present and remain intact.
+5. **Hardware reporting.** Presence-only capability report with four explicit
+   `unvalidated` markers, surfaced in System Monitor. No benchmark, CUDA check
+   or hardware validation was performed. Import-cycle fix in model host
+   adapters verified in both import orders.
+
+### Exact verification commands and results
+
+```powershell
+# Individual stream verification (before integration)
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_phase_uis_viewmodels.py tests/qt/test_phase_uis_pages.py tests/qt/test_main_window.py tests/unit/test_ui_viewmodels.py
+# 54 passed
+
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_provider_configuration.py tests/unit/test_composition_optin.py tests/unit/test_automation_wiring.py tests/unit/test_real_ai_integration.py tests/unit/test_core_integration.py
+# 33 passed
+
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_token_hardening.py tests/unit/test_event_archive.py tests/unit/test_core_entrypoint.py tests/unit/test_core_events.py tests/unit/test_core_api_client.py tests/unit/test_startup.py
+# 73 passed
+
+.\.venv\Scripts\python.exe -m pytest -q tests/unit/test_hardware_capability.py tests/unit/test_hardware.py tests/unit/test_model_host.py
+# 27 passed
+
+# Integration verification
+.\.venv\Scripts\python.exe -c "import orion.models; import orion.core"          # exit 0
+.\.venv\Scripts\python.exe -c "import orion.core; import orion.models"          # exit 0
+.\.venv\Scripts\python.exe -m pytest -q                                          # 619 passed
+.\.venv\Scripts\python.exe -m ruff check .                                       # all checks passed
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --offscreen --page voice       # exit 0
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --offscreen --page delegation  # exit 0
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --offscreen --page gaming      # exit 0
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --page voice                   # exit 0; screenshot
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --page delegation              # exit 0; screenshot
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --page gaming                  # exit 0; screenshot
+.\.venv\Scripts\python.exe scripts\smoke_launch.py --page system_monitor          # exit 0; screenshot
+```
+
+Live GUI evidence (`artifacts/integration-*-live.png`): Voice shows
+`STT: MOCK` / `TTS: MOCK` and mic settings, Delegation shows `MOCK` and no
+recorded handoffs, Gaming shows `UNAVAILABLE`, System Monitor shows the real
+GTX 1660 inventory and four `unvalidated` markers. Offscreen screenshots
+(`artifacts/integration-*.png`) are retained but their white list panels are a
+Qt offscreen-palette artefact, not the live appearance.
+
+A same-user Windows DPAPI protect/unprotect and cross-process round-trip was
+performed in a temporary directory with a random test token; unit tests use
+deterministic fakes. This is not an OS-grade isolation guarantee.
+
+Standalone Core end-to-end smoke with an isolated temporary data directory and
+an injected stop event returned `exit_code 0`, `token_mode dpapi`,
+`event_archive True`; the port file was removed on clean shutdown. No token was
+printed.
+
+### Final verdict
+
+All work that can be completed without external approvals is implemented and
+verified: **619 tests pass, ruff clean, real-window smoke pass**. Real inference,
+trainer, voice engine, main-agent transport, selected-window capture, hardware
+validation and credential-manager integration remain genuinely blocked on user
+approval, installed runtimes or measured hardware tests. No commit, merge,
+push, branch change, dependency install or unrelated project modification was
+made.
+- Automation configuration is a security policy decision; no defaults were
+  invented.

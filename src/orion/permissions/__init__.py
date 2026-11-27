@@ -11,6 +11,7 @@ from orion.permissions.models import (
     PermissionGrant,
     PolicyDecision,
 )
+from orion.permissions.store import PermissionState, PermissionStore
 
 __all__ = [
     "POLICY_VERSION",
@@ -21,6 +22,8 @@ __all__ = [
     "PermissionDecision",
     "PermissionGateway",
     "PermissionGrant",
+    "PermissionState",
+    "PermissionStore",
     "PolicyDecision",
 ]
 # Aliases

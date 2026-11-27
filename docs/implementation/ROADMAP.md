@@ -90,6 +90,11 @@ Exit criteria:
 - Partial load is cleaned up.
 - No false READY state.
 
+**Implementation status (2026-11-27):** mock profile lifecycle and profile UI are
+wired. A conservative real-backend capability probe exists, but no inference
+backend has been configured or validated; the real host remains fail-closed.
+Exit criteria involving a real backend are **not met**. See ADR-015.
+
 ## Phase 4 — Resident Agent and Task Engine
 
 **Goal:** Accept an objective and track a controlled multi-step task.
@@ -150,6 +155,13 @@ Exit criteria:
 - Restore is tested.
 - Sensitive data is excluded from ordinary logs.
 
+**Implementation status (2026-11-27):** the manager and SQLite store are wired
+into Core and the Workstation now has a Memory page: real listing and filtering,
+correction, soft and permanent deletion with confirmation, capture pause/resume,
+and JSON export to a user-chosen path. Restore is deliberately not exposed in the
+UI because it overwrites the live store; it remains covered by manager-level
+tests. Scope exclusion is displayed but cannot yet be changed from the page.
+
 ## Phase 7 — Experience Recorder
 
 **Goal:** Capture useful task episodes without indiscriminate surveillance.
@@ -209,6 +221,11 @@ Exit criteria:
 - Mic status is visible.
 - User can interrupt speech immediately.
 
+**Implementation status (2026-11-27):** Voice page, mic/privacy state and
+availability-checked real STT/TTS boundaries are wired; default providers are
+labelled MOCK and no audio engine is installed. Exit criteria requiring a real
+voice provider are **not met**.
+
 Wake word, VAD, and continuous conversation are later optional increments.
 
 ## Phase 10 — Windows automation
@@ -230,6 +247,11 @@ Exit criteria:
 - Timeout and cancellation tests pass.
 - Commands run under defined identity and environment.
 - No unrestricted shell is exposed to the model.
+
+**Implementation status (2026-11-27):** execution service and hardened
+default-deny facade are implemented; approved roots and executable allowlist
+are configurable in `providers.json` but empty by default, so no command runs
+until a user configures them explicitly. Automation UI is read-only.
 
 ## Phase 11 — Project Intelligence
 
@@ -267,6 +289,11 @@ Exit criteria:
 - Failure and timeout are handled.
 - Returned changes are inspected before being treated as complete.
 
+**Implementation status (2026-11-27):** Delegation page and gateway-bound real
+provider boundary are wired with an explicit verifier; no external transport is
+configured, so the default provider is labelled MOCK and returned work is not
+treated as verified. External-agent validation is **not met**.
+
 ## Phase 13 — Capability expansion and adaptive workflows
 
 **Goal:** Reusable procedures and bounded ongoing goals.
@@ -285,6 +312,12 @@ Exit criteria:
 - Goals do not imply unlimited permissions.
 - Schedules have budgets, scopes, and stop controls.
 - Notifications respect priority and quiet hours.
+
+**Implementation status (2026-11-27):** procedures, goals, triggers, budgets and
+authorisation records survive restart in versioned SQLite; enforcement still
+requires gateway approval and authorisations are `simulated=True`. Triggers are
+evaluated on demand, not by a live scheduler; scheduled background firing and
+real notification delivery remain outstanding.
 
 ## Phase 14 — Gaming and visual interaction
 
@@ -305,6 +338,11 @@ Exit criteria:
 - Episodes include observations, actions, and outcomes.
 - Game-specific performance is evaluated independently.
 
+**Implementation status (2026-11-27):** Gaming page and selected-window session
+boundary are wired; without an injected OS adapter and an explicitly selected
+foreground window the page reports UNAVAILABLE. No capture, input or game
+performance has been measured. Exit criteria are **not met**.
+
 ## Phase 15 — Real hardware and performance validation
 
 **Goal:** Validate real inference and sustained operation on actual hardware.
@@ -323,6 +361,14 @@ Exit criteria:
 - Base and adapter load as one profile.
 - Performance and stability reports are retained.
 - Existing training environment has not been damaged.
+
+**Implementation status (2026-11-27):** hardware inventory is collected from
+the live system; a versioned capability report shows observation-only backend
+signal and four explicit `unvalidated` markers in System Monitor. No inference
+benchmark, Maxwell compatibility check, VRAM profile, training connector run or
+sustained-operation test was performed, and no Python/CUDA environment was
+altered. Exit criteria depending on measured results are **not met**; see the
+expanded Phase 15 handoff and ADR-015.
 
 ## Cross-phase rules
 

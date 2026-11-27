@@ -25,11 +25,19 @@ def _request(method: str, url: str, body: dict | None = None) -> tuple[int, dict
     req.add_header("Authorization", f"Bearer {_TOKEN}")
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status, json.loads(resp.read().decode())
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode())
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode())
+        except (ConnectionAbortedError, ConnectionResetError):
+            # Windows loopback can transiently reset a freshly established
+            # connection during rapid Core restarts. The server stays healthy;
+            # retry the idempotent GET/POST before treating it as a failure.
+            if attempt == 2:
+                raise
+    raise AssertionError("unreachable")
 
 
 def test_core_services_health_and_objective_flow(tmp_path: Path) -> None:
@@ -53,8 +61,11 @@ def test_core_services_health_and_objective_flow(tmp_path: Path) -> None:
 
         # Objective flow through the API: the resident agent creates and runs
         # the task; the read-only echo capability runs through the executor.
+        # A request id makes a connection-reset retry idempotent.
         status, payload = _request(
-            "POST", f"http://{HOST}:{core.api.port}/objectives", {"request": "echo hello"}
+            "POST",
+            f"http://{HOST}:{core.api.port}/objectives",
+            {"request": "echo hello", "request_id": "e2e-objective"},
         )
         assert status == 200
         assert payload["state"] in {"created", "planned", "running", "completed"}

@@ -25,6 +25,7 @@ dev = [
 
 [project.scripts]
 orion-workstation = "orion.app:main"
+orion-core = "orion.core.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/orion"]

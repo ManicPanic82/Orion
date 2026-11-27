@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -67,6 +68,35 @@ class ExecutionResult:
             "timed_out": self.timed_out,
             "cancelled": self.cancelled,
             "duration_s": self.duration_s,
+            "error": self.error,
+            "redacted": self.redacted,
+        }
+
+
+@dataclass(slots=True)
+class AutomationAudit:
+    """Redacted outcome record for a service-level automation request.
+
+    Raw arguments, environment values and command output are never stored.
+    """
+
+    audit_id: str = field(default_factory=lambda: str(uuid4()))
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    request_id: str = ""
+    executable: str = ""
+    outcome: str = ""
+    exit_code: int | None = None
+    error: str | None = None
+    redacted: bool = True
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "audit_id": self.audit_id,
+            "timestamp": self.timestamp,
+            "request_id": self.request_id,
+            "executable": self.executable,
+            "outcome": self.outcome,
+            "exit_code": self.exit_code,
             "error": self.error,
             "redacted": self.redacted,
         }

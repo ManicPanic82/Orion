@@ -192,6 +192,26 @@ class PermissionGrant:
             "created_at": self.created_at,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PermissionGrant:
+        """Rehydrate a stored grant; malformed or unknown values fail closed."""
+        constraints = data.get("constraints", {})
+        if not isinstance(constraints, dict):
+            raise ValueError("stored grant has invalid constraints")
+        return cls(
+            grant_id=str(data["grant_id"]),
+            capability_id=str(data.get("capability_id", "")),
+            action=str(data.get("action", "")),
+            resource=str(data.get("resource", "")),
+            scope=str(data.get("scope", "")),
+            persistent=bool(data.get("persistent", False)),
+            expires_at=data.get("expires_at"),
+            revoked=bool(data.get("revoked", False)),
+            constraints=constraints,
+            created_at=str(data.get("created_at", "")),
+            resource_is_canonical=bool(data.get("resource_is_canonical", False)),
+        )
+
 
 @dataclass(slots=True)
 class ApprovalRequest:
@@ -248,6 +268,32 @@ class ApprovalRequest:
             "rationale": self.rationale,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ApprovalRequest:
+        """Rehydrate a stored approval; malformed or unknown values fail closed."""
+        return cls(
+            approval_id=str(data["approval_id"]),
+            capability_id=str(data.get("capability_id", "")),
+            action=str(data.get("action", "")),
+            resource=str(data.get("resource", "")),
+            scope=str(data.get("scope", "")),
+            task_id=data.get("task_id"),
+            step_id=data.get("step_id"),
+            args_hash=str(data.get("args_hash", "")),
+            status=ApprovalStatus(str(data.get("status", ApprovalStatus.PENDING.value))),
+            autonomy_mode=AutonomyMode(
+                str(data.get("autonomy_mode", AutonomyMode.SUPERVISED.value))
+            ),
+            risk=str(data.get("risk", "medium")),
+            created_at=str(data.get("created_at", "")),
+            expires_at=data.get("expires_at"),
+            persistent=bool(data.get("persistent", False)),
+            one_time=bool(data.get("one_time", True)),
+            approver=data.get("approver"),
+            decided_at=data.get("decided_at"),
+            rationale=str(data.get("rationale", "")),
+        )
+
 
 @dataclass(slots=True)
 class PolicyDecision:
@@ -303,3 +349,26 @@ class AuditRecord:
             "outcome": self.outcome,
             "redacted_payload": dict(self.redacted_payload),
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AuditRecord:
+        """Rehydrate a stored audit record; malformed values fail closed."""
+        payload = data.get("redacted_payload", {})
+        if not isinstance(payload, dict):
+            raise ValueError("stored audit record has invalid redacted_payload")
+        return cls(
+            audit_id=str(data["audit_id"]),
+            timestamp=str(data.get("timestamp", "")),
+            actor=str(data.get("actor", "system")),
+            capability_id=str(data.get("capability_id", "")),
+            action=str(data.get("action", "")),
+            resource=str(data.get("resource", "")),
+            mode=str(data.get("mode", "")),
+            decision=str(data.get("decision", "")),
+            rationale_code=str(data.get("rationale_code", "")),
+            policy_version=str(data.get("policy_version", POLICY_VERSION)),
+            task_id=data.get("task_id"),
+            step_id=data.get("step_id"),
+            outcome=str(data.get("outcome", "")),
+            redacted_payload=payload,
+        )

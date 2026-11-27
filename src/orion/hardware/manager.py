@@ -5,7 +5,17 @@ from __future__ import annotations
 import json
 import platform
 import sys
+from typing import TYPE_CHECKING
 
+from orion.hardware.capability import (
+    CapabilityReport,
+    HardwareCapabilityReporter,
+    ProbeFn,
+    default_backend_probe,
+)
+
+if TYPE_CHECKING:
+    from orion.models.host_real import BackendCapabilityProbe
 from orion.hardware.models import (
     BenchmarkResult,
     EnvironmentManifest,
@@ -201,6 +211,29 @@ class HardwareManager:
             gpus=inv.gpus,
             python_version=inv.python_version,
         )
+
+    def probe_backend(self) -> BackendCapabilityProbe:
+        """Run the read-only, conservative local backend capability probe.
+
+        The probe is imported at call time so hardware reporting never imports
+        an inference library at module import. It reports module presence and
+        device discovery only; it never validates hardware or CUDA support.
+        """
+        return default_backend_probe()()
+
+    def capability_report(self, probe_fn: ProbeFn | None = None) -> CapabilityReport:
+        """Build a versioned, Qt-free capability report from current observations.
+
+        Uses cached inventory when present; otherwise collects it once through
+        the existing inventory path. An injected probe replaces the default
+        read-only probe; probe failures are reported as an explicit reason.
+        """
+        inventory = self._inventory if self._inventory is not None else self.get_inventory()
+        reporter = HardwareCapabilityReporter(
+            inventory,
+            probe_fn=self.probe_backend if probe_fn is None else probe_fn,
+        )
+        return reporter.report()
 
     def save_benchmark_report(self, path: str) -> None:
         data = [b.as_dict() for b in self._benchmarks]

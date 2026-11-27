@@ -43,3 +43,21 @@ SQLite migration/repository foundations and capture controls.
 
 ## Handoff
 Document categories, retrieval ranking/filtering, deletion semantics, migration, and backup results.
+
+## Implementation status (2026-11-27)
+
+The manager, SQLite store, capture pause, exclusions, supersession, export and
+backup/restore exist and are tested. The Workstation now has a **Memory** page
+(`src/orion/ui/pages/memory.py` + `src/orion/ui/viewmodels/memory_vm.py`) that:
+
+- lists real records with category, scope, sensitivity, confidence and provenance;
+- filters by text, category, scope and supersession;
+- corrects content, category, sensitivity, scope and provenance;
+- soft-deletes and permanently deletes after explicit confirmation;
+- pauses/resumes capture and shows the capture state;
+- exports every stored state (including soft-deleted) to a user-chosen JSON file.
+
+Restore is **not** exposed in the UI: it overwrites the live store and belongs
+behind an explicit approval. Scope exclusion is displayed but cannot yet be
+changed from the page. Soft-deleted records are not listed, matching the
+manager's retrieval contract.

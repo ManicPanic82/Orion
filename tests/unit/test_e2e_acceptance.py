@@ -42,8 +42,8 @@ def test_shutdown_and_recovery_preserves_state(tmp_path: Path) -> None:
         restarted.stop()
 
 
-def test_permissions_ux_flow_via_gateway() -> None:
-    services = build_default_services()
+def test_permissions_ux_flow_via_gateway(tmp_path: Path) -> None:
+    services = build_default_services(db_path=tmp_path / "orion.db")
     gateway = services.permission_gateway
 
     # An approval issued through the gateway allows a bound, matching request.
@@ -55,8 +55,8 @@ def test_permissions_ux_flow_via_gateway() -> None:
     assert decision.decision is PermissionDecision.ALLOW
 
 
-def test_permissions_executor_flow_e2e() -> None:
-    services = build_default_services()
+def test_permissions_executor_flow_e2e(tmp_path: Path) -> None:
+    services = build_default_services(db_path=tmp_path / "orion.db")
     executor = CapabilityExecutor(services.capability_registry, services.permission_gateway)
     step = TaskStep(capability_id="write_file", input={"path": "C:/vault/item.txt"})
 

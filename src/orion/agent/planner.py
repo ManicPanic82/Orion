@@ -15,7 +15,13 @@ class Planner(Protocol):
 
 
 class MockPlanner:
-    """Deterministic planner producing structured steps from objective text."""
+    """Deterministic planner producing structured steps from objective text.
+
+    It is explicitly labelled so the UI and health checks cannot present it as
+    model-driven planning.
+    """
+
+    is_mock = True
 
     def plan(self, objective: Objective, available_capabilities: list[str]) -> list[PlannedStep]:
         text = objective.request.lower()

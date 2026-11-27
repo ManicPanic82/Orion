@@ -43,6 +43,29 @@ class DatasetExample:
             "metadata": dict(self.metadata),
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DatasetExample:
+        """Rehydrate a stored example; malformed payloads fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("stored dataset example is not an object")
+        payloads = (data.get("input", {}), data.get("output", {}), data.get("metadata", {}))
+        if not all(isinstance(value, dict) for value in payloads):
+            raise ValueError("stored dataset example has invalid payloads")
+        return cls(
+            example_id=str(data["example_id"]),
+            source_experience_id=str(data.get("source_experience_id", "")),
+            input=payloads[0],
+            output=payloads[1],
+            metadata=payloads[2],
+        )
+
+
+def _string_list(data: dict[str, Any], key: str) -> list[str]:
+    value = data.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"stored dataset has invalid {key}")
+    return list(value)
+
 
 @dataclass(slots=True)
 class DatasetVersion:
@@ -84,6 +107,52 @@ class DatasetVersion:
             "created_at": self.created_at,
             "immutable": self.immutable,
         }
+
+    def as_dict(self) -> dict[str, Any]:
+        """Full durable record (manifest alone is not sufficient to rehydrate)."""
+        return {
+            "dataset_id": self.dataset_id,
+            "version": self.version,
+            "builder_version": self.builder_version,
+            "format": self.format,
+            "schema": self.schema,
+            "examples": [example.as_dict() for example in self.examples],
+            "source_experience_ids": list(self.source_experience_ids),
+            "review_approvals": list(self.review_approvals),
+            "exclusions": list(self.exclusions),
+            "split_strategy": self.split_strategy,
+            "train_ids": list(self.train_ids),
+            "eval_ids": list(self.eval_ids),
+            "checksum": self.checksum,
+            "created_at": self.created_at,
+            "immutable": bool(self.immutable),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DatasetVersion:
+        """Rehydrate a stored dataset version; malformed fields fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("stored dataset is not an object")
+        examples = data.get("examples", [])
+        if not isinstance(examples, list):
+            raise ValueError("stored dataset has invalid examples")
+        return cls(
+            dataset_id=str(data["dataset_id"]),
+            version=str(data.get("version", "1")),
+            builder_version=str(data.get("builder_version", "")),
+            format=str(data.get("format", "jsonl")),
+            schema=str(data.get("schema", "")),
+            examples=[DatasetExample.from_dict(item) for item in examples],
+            source_experience_ids=_string_list(data, "source_experience_ids"),
+            review_approvals=_string_list(data, "review_approvals"),
+            exclusions=_string_list(data, "exclusions"),
+            split_strategy=str(data.get("split_strategy", "")),
+            train_ids=_string_list(data, "train_ids"),
+            eval_ids=_string_list(data, "eval_ids"),
+            checksum=str(data.get("checksum", "")),
+            created_at=str(data.get("created_at", "")),
+            immutable=bool(data.get("immutable", True)),
+        )
 
     def to_jsonl(self) -> str:
         lines = []
@@ -131,6 +200,29 @@ class TrainingRun:
             "error": self.error,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TrainingRun:
+        """Rehydrate a stored training run; malformed fields fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("stored training run is not an object")
+        config, metrics = data.get("config", {}), data.get("metrics", {})
+        if not isinstance(config, dict) or not isinstance(metrics, dict):
+            raise ValueError("stored training run has invalid config or metrics")
+        return cls(
+            run_id=str(data["run_id"]),
+            dataset_id=str(data.get("dataset_id", "")),
+            dataset_version=str(data.get("dataset_version", "")),
+            base_model_revision=str(data.get("base_model_revision", "")),
+            trainer_version=str(data.get("trainer_version", "")),
+            config=config,
+            status=TrainingStatus(str(data["status"])),
+            output_path=str(data.get("output_path", "")),
+            metrics=metrics,
+            started_at=data.get("started_at"),
+            finished_at=data.get("finished_at"),
+            error=data.get("error"),
+        )
+
 
 @dataclass(slots=True)
 class EvaluationResult:
@@ -155,6 +247,25 @@ class EvaluationResult:
             "created_at": self.created_at,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> EvaluationResult:
+        """Rehydrate a stored evaluation; malformed fields fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("stored evaluation is not an object")
+        metrics = data.get("metrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError("stored evaluation has invalid metrics")
+        return cls(
+            evaluation_id=str(data["evaluation_id"]),
+            candidate_profile_id=str(data.get("candidate_profile_id", "")),
+            baseline_profile_id=str(data.get("baseline_profile_id", "")),
+            benchmark_version=str(data.get("benchmark_version", "")),
+            metrics=metrics,
+            passed=bool(data["passed"]),
+            details=str(data.get("details", "")),
+            created_at=str(data.get("created_at", "")),
+        )
+
 
 @dataclass(slots=True)
 class PromotionRecord:
@@ -178,3 +289,19 @@ class PromotionRecord:
             "rollback_profile_id": self.rollback_profile_id,
             "details": self.details,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PromotionRecord:
+        """Rehydrate a stored promotion; malformed fields fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("stored promotion is not an object")
+        return cls(
+            promotion_id=str(data["promotion_id"]),
+            candidate_profile_id=str(data.get("candidate_profile_id", "")),
+            previous_profile_id=data.get("previous_profile_id"),
+            status=PromotionStatus(str(data["status"])),
+            approver=data.get("approver"),
+            approved_at=data.get("approved_at"),
+            rollback_profile_id=data.get("rollback_profile_id"),
+            details=str(data.get("details", "")),
+        )

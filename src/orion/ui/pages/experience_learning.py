@@ -45,6 +45,13 @@ class ExperienceLearningPage(QWidget):
         title.setProperty("role", "display")
         outer.addWidget(title)
 
+        if self._vm.is_mock:
+            notice = QLabel(
+                "MOCK trainer: training runs and metrics are simulated, not measured.", self
+            )
+            notice.setProperty("role", "muted")
+            outer.addWidget(notice)
+
         self._experiences_card = Card(
             "Experiences", "Task episodes recorded by Orion (eligible vs. excluded).", self
         )

@@ -1,17 +1,32 @@
 """Core-backed state provider for the Orion Workstation.
 
-Unlike :class:`~orion.mock.state_provider.MockStateProvider` (the Phase 1
-shell, which simulates state), this provider reads state from the real Orion
-Core services and submits commands through the resident agent. The UI is a
-client of the Core; it does not own task execution.
+This provider reads state from Orion Core and submits commands through the
+resident agent. It has two modes:
+
+* **embedded** (default, backwards compatible): the provider owns an in-process
+  :class:`~orion.core.service.OrionCore` facade. Used by existing tests and the
+  default application start.
+* **remote**: the provider holds a typed :class:`~orion.core.client.CoreApiClient`
+  connected to a separately running ``orion-core`` process. The UI owns no task
+  lifetime: stopping the provider only closes the client, never the Core.
+
+In both modes the UI is a client. Events are notifications; the Core task ledger
+is authoritative. After a disconnect the remote provider reloads the snapshot
+and resumes events from its cursor, reporting gaps instead of inventing events.
 """
 
 from __future__ import annotations
 
+import secrets
 import uuid
+from collections import deque
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
+from orion.agent.planner import MockPlanner
 from orion.config.settings import Severity
+from orion.core.client import CoreApiClient, CoreApiError, CoreApiTransportError, Snapshot
+from orion.core.events import OrionEvent
 from orion.core.service import OrionCore
 from orion.state.models import (
     MAX_COMMAND_LENGTH,
@@ -25,7 +40,18 @@ from orion.state.models import (
 )
 from orion.tasks.models import Task, TaskStepState
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from orion.core.client import TaskRecord as ApiTaskRecord
+
 __all__ = ["CoreStateProvider"]
+
+MAX_UI_EVENTS = 200
+MAX_SEEN_EVENT_IDS = 1_000
+EVENT_PAGE_SIZE = 50
+MAX_RESYNC_PAGES = 5
+
+_SAFE_EVENT_FIELDS = ("task_id", "objective_id", "state", "capability_id", "status")
+_WARNING_TOKENS = ("failed", "error", "degraded", "warning", "paused", "cancelled", "denied")
 
 
 def _map_task_state(state: Task) -> TaskState:
@@ -51,52 +77,164 @@ def _task_summary(task: Task) -> TaskSummary:
     )
 
 
-class CoreStateProvider:
-    """Implements :class:`StateProvider` against the embedded Orion Core."""
+def _api_task_summary(task: ApiTaskRecord) -> TaskSummary:
+    total = len(task.steps)
+    done = sum(1 for step in task.steps if step.state == "completed")
+    notes: list[str] = []
+    if total:
+        notes.append(f"{done}/{total} steps done")
+    if task.result_summary:
+        notes.append(task.result_summary)
+    return TaskSummary(
+        task_id=task.task_id,
+        title=task.title or task.task_id[:8],
+        state=_map_state_value(task.state),
+        note="; ".join(notes),
+    )
 
-    def __init__(self, core: OrionCore | None = None, *, token: str = "") -> None:
-        self._core = core or OrionCore(token=token)
+
+def _map_state_value(value: str) -> TaskState:
+    try:
+        return TaskState(value)
+    except ValueError:
+        return TaskState.SIMULATED
+
+
+def _event_severity(event: OrionEvent) -> Severity:
+    declared = event.payload.get("severity")
+    if isinstance(declared, str):
+        try:
+            return Severity(declared.upper())
+        except ValueError:
+            pass
+    lowered = event.type.lower()
+    if any(token in lowered for token in _WARNING_TOKENS):
+        suffix = lowered.rsplit(".", 1)[-1]
+        return Severity.ERROR if suffix in {"failed", "error", "denied"} else Severity.WARNING
+    return Severity.INFO
+
+
+def _event_message(event: OrionEvent) -> str:
+    """Describe a real event without echoing raw prompts or payloads."""
+    parts = [f"{event.type} (#{event.sequence})"]
+    for key in _SAFE_EVENT_FIELDS:
+        value = event.payload.get(key)
+        if isinstance(value, (str, int)) and len(str(value)) <= 64:
+            parts.append(f"{key}={value}")
+    return " ".join(parts)
+
+
+class CoreStateProvider:
+    """Implements :class:`StateProvider` against an embedded or remote Core."""
+
+    def __init__(
+        self,
+        core: OrionCore | None = None,
+        *,
+        token: str = "",
+        client: CoreApiClient | None = None,
+    ) -> None:
+        if core is not None and client is not None:
+            raise ValueError("pass either an embedded Core or a remote client, not both")
+        self._mode = "remote" if client is not None else "embedded"
+        self._client = client
+        self._core: OrionCore | None = None
+        if self._mode == "embedded":
+            # An embedded Core still serves a loopback API; give it an ephemeral
+            # token rather than leaving that listener unauthenticated.
+            self._core = core or OrionCore(token=token or secrets.token_urlsafe(32))
         self._events: list[EventRecord] = []
+        self._seen_event_ids: deque[str] = deque(maxlen=MAX_SEEN_EVENT_IDS)
+        self._seen_event_set: set[str] = set()
+        self._event_cursor = 0
         self._started = False
+        self._connected = False
+        self._remote_mock: bool | None = None
 
     # -- StateProvider protocol -------------------------------------------
 
     @property
     def core(self) -> OrionCore:
-        """The embedded Core facade that backs this provider."""
+        """The embedded Core facade (remote mode never exposes one)."""
+        if self._core is None:
+            raise RuntimeError("remote provider does not own an embedded Core")
         return self._core
 
     @property
     def services(self):  # noqa: ANN201 - services.CoreServices
-        """The composed Core services (same as ``core.services``)."""
+        """The composed Core services (embedded mode only)."""
+        if self._core is None:
+            raise RuntimeError("remote provider cannot access Core services directly")
         return self._core.services
 
     @property
+    def mode(self) -> str:
+        """``embedded`` or ``remote``."""
+        return self._mode
+
+    @property
+    def client(self) -> CoreApiClient | None:
+        """The remote API client, if this provider is in remote mode."""
+        return self._client
+
+    @property
     def is_mock(self) -> bool:
-        return False
+        """True while planning or inference is deterministic/mock.
+
+        The Core wiring and permission gateway are real, but a mock planner or
+        mock model host means the assistant is not yet model-driven. Presenting
+        that as an operational resident AI would violate the mock discipline
+        contract.
+        """
+        if self._mode == "remote":
+            if self._remote_mock is None:
+                self._remote_mock = self._load_mock_flag()
+            return self._remote_mock
+        assert self._core is not None
+        planner = getattr(self._core.services.agent, "planner", None)
+        if isinstance(planner, MockPlanner):
+            return True
+        return bool(getattr(self._core.services.model_manager, "is_mock", False))
 
     def snapshot(self) -> AppSnapshot:
+        if self._mode == "remote":
+            return self._remote_snapshot()
+        assert self._core is not None
         services = self._core.services
         model_status = services.model_manager.status
         tasks = tuple(_task_summary(t) for t in services.task_manager.list_tasks())
+        mock = self.is_mock
+        agent_detail = "Wired to tasks and the permission gateway. " + (
+            "Planning is deterministic mock; no model inference participates."
+            if mock
+            else "Model-driven planning is active."
+        )
         return AppSnapshot(
             agent=ComponentStatus(
                 component_id="agent",
                 label="Resident Agent",
-                kind=StatusKind.OPERATIONAL,
-                detail=("Connected. Objectives plan and execute through the permission gateway."),
+                kind=StatusKind.MOCK if mock else StatusKind.OPERATIONAL,
+                detail=agent_detail,
             ),
             model=ComponentStatus(
                 component_id="model",
                 label="Model Runtime",
-                kind=StatusKind.OPERATIONAL
-                if services.model_manager.is_ready
-                else StatusKind.DEGRADED,
-                detail=f"{model_status.state.value} — mock host (Phase 3)",
+                kind=StatusKind.MOCK
+                if services.model_manager.is_mock
+                else (
+                    StatusKind.OPERATIONAL
+                    if services.model_manager.is_ready
+                    else StatusKind.DEGRADED
+                ),
+                detail=(
+                    f"{model_status.state.value} — mock host (no real inference)"
+                    if services.model_manager.is_mock
+                    else f"{model_status.state.value} — real host"
+                ),
             ),
             tasks=tasks,
             events=tuple(self._events),
-            is_mock=False,
+            is_mock=mock,
         )
 
     def submit_command(self, text: str, request_id: str) -> CommandResult:
@@ -115,12 +253,16 @@ class CoreStateProvider:
                 simulated=False,
                 message=f"Command exceeds {MAX_COMMAND_LENGTH} characters.",
             )
+        if self._mode == "remote":
+            return self._remote_submit(command, request_id)
+        assert self._core is not None
+        simulated = self.is_mock
         task = self._core.submit_objective(command, request_id=request_id)
         finished = self._core.run_task(task.task_id)
         return CommandResult(
             request_id=request_id,
             accepted=True,
-            simulated=False,
+            simulated=simulated,
             message=(
                 f"Accepted. Objective {task.objective_id} -> task {task.task_id} "
                 f"(state: {finished.state.value})."
@@ -130,9 +272,23 @@ class CoreStateProvider:
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
-        """Start the embedded Orion Core (idempotent)."""
+        """Connect to Core (remote) or start the embedded Core (idempotent)."""
         if self._started:
             return
+        if self._mode == "remote":
+            assert self._client is not None
+            snapshot = self._client.snapshot()
+            self._remote_mock = snapshot.agent_mock or snapshot.model_mock
+            self._event_cursor = snapshot.event_cursor
+            self._connected = True
+            self._started = True
+            self._publish_event(
+                Severity.INFO,
+                "ui",
+                f"Connected to Orion Core {snapshot.version} in remote mode.",
+            )
+            return
+        assert self._core is not None
         self._core.start()
         self._started = True
         self._publish_event(
@@ -140,11 +296,163 @@ class CoreStateProvider:
         )
 
     def stop(self) -> None:
-        if self._started:
-            self._started = False
-            self._core.stop()
+        """Disconnect the UI client; never stop a separately running Core."""
+        if not self._started:
+            return
+        self._started = False
+        if self._mode == "remote":
+            self._connected = False
+            assert self._client is not None
+            self._client.close()
+            self._publish_event(
+                Severity.INFO, "ui", "Disconnected from Orion Core; Core continues independently."
+            )
+            return
+        assert self._core is not None
+        self._core.stop()
 
-    # -- internals ---------------------------------------------------------
+    # -- remote mode internals --------------------------------------------
+
+    def _load_mock_flag(self) -> bool:
+        assert self._client is not None
+        snapshot = self._client.snapshot()
+        self._event_cursor = snapshot.event_cursor
+        return snapshot.agent_mock or snapshot.model_mock
+
+    def _remote_snapshot(self) -> AppSnapshot:
+        assert self._client is not None
+        try:
+            snapshot = self._client.snapshot()
+        except CoreApiError as error:
+            if self._connected:
+                self._publish_event(
+                    Severity.WARNING,
+                    "ui",
+                    f"Core connection lost ({error.code}); authoritative state not refreshed.",
+                )
+            self._connected = False
+            raise
+        self._remote_mock = snapshot.agent_mock or snapshot.model_mock
+        if not self._connected:
+            self._connected = True
+            # A snapshot is authoritative at its cursor, so gaps during the
+            # outage do not need to be replayed as invented events.
+            self._event_cursor = snapshot.event_cursor
+            self._publish_event(
+                Severity.INFO, "ui", "Reconnected to Orion Core; authoritative state reloaded."
+            )
+        else:
+            try:
+                self._drain_events(snapshot.event_cursor)
+            except CoreApiError as error:
+                self._connected = False
+                self._publish_event(
+                    Severity.WARNING,
+                    "ui",
+                    f"Event stream unavailable ({error.code}); snapshot remains authoritative.",
+                )
+        return self._render_snapshot(snapshot)
+
+    def _drain_events(self, target: int) -> None:
+        """Fetch real events up to ``target`` with bounded pagination."""
+        assert self._client is not None
+        for _ in range(MAX_RESYNC_PAGES):
+            page = self._client.events(after=self._event_cursor, limit=EVENT_PAGE_SIZE)
+            for event in page.events:
+                self._append_remote_event(event)
+            if page.gap:
+                self._publish_event(
+                    Severity.WARNING,
+                    "ui",
+                    "Event history gap detected; authoritative state reloaded.",
+                )
+                self._event_cursor = max(self._event_cursor, page.latest_sequence)
+                return
+            if not page.events or page.next_cursor <= self._event_cursor:
+                return
+            self._event_cursor = page.next_cursor
+            if self._event_cursor >= target:
+                return
+
+    def _render_snapshot(self, snapshot: Snapshot) -> AppSnapshot:
+        mock = snapshot.agent_mock or snapshot.model_mock
+        return AppSnapshot(
+            agent=ComponentStatus(
+                component_id="agent",
+                label="Resident Agent",
+                kind=StatusKind.MOCK if mock else StatusKind.OPERATIONAL,
+                detail=snapshot.agent_detail,
+            ),
+            model=ComponentStatus(
+                component_id="model",
+                label="Model Runtime",
+                kind=StatusKind.MOCK
+                if snapshot.model_mock
+                else (
+                    StatusKind.OPERATIONAL
+                    if snapshot.model_state == "ready"
+                    else StatusKind.DEGRADED
+                ),
+                detail=snapshot.model_state,
+            ),
+            tasks=tuple(_api_task_summary(task) for task in snapshot.tasks),
+            events=tuple(self._events),
+            is_mock=mock,
+        )
+
+    def _remote_submit(self, command: str, request_id: str) -> CommandResult:
+        assert self._client is not None
+        try:
+            simulated = self.is_mock
+            task = self._client.submit_objective(command, request_id=request_id)
+            finished = self._client.run_task(
+                task.task_id,
+                request_id=uuid.uuid4().hex,
+                idempotency_key=f"run:{task.task_id}:{request_id}",
+            )
+        except CoreApiError as error:
+            if isinstance(error, CoreApiTransportError):
+                self._connected = False
+            self._publish_event(Severity.WARNING, "ui", f"Core rejected command ({error.code}).")
+            return CommandResult(
+                request_id=request_id,
+                accepted=False,
+                simulated=False,
+                message=f"Core rejected the command ({error.code}).",
+            )
+        self._connected = True
+        return CommandResult(
+            request_id=request_id,
+            accepted=True,
+            simulated=simulated,
+            message=(
+                f"Accepted. Objective {task.objective_id} -> task {task.task_id} "
+                f"(state: {finished.state})."
+            ),
+        )
+
+    def _append_remote_event(self, event: OrionEvent) -> None:
+        if event.event_id in self._seen_event_set:
+            return
+        self._seen_event_set.add(event.event_id)
+        self._seen_event_ids.append(event.event_id)
+        if len(self._seen_event_set) > MAX_SEEN_EVENT_IDS:
+            expired = len(self._seen_event_set) - MAX_SEEN_EVENT_IDS
+            for old_id in list(self._seen_event_ids)[:expired]:
+                self._seen_event_set.discard(old_id)
+        self._events.append(
+            EventRecord(
+                event_id=event.event_id,
+                timestamp=event.timestamp,
+                severity=_event_severity(event),
+                source=event.type.split(".", 1)[0] or "core",
+                message=_event_message(event),
+            )
+        )
+        if len(self._events) > MAX_UI_EVENTS:
+            del self._events[: len(self._events) - MAX_UI_EVENTS]
+
+    # -- local client-side events -----------------------------------------
 
     def _publish_event(self, severity: Severity, source: str, message: str) -> None:
         self._events.append(
@@ -156,3 +464,5 @@ class CoreStateProvider:
                 message=message,
             )
         )
+        if len(self._events) > MAX_UI_EVENTS:
+            del self._events[: len(self._events) - MAX_UI_EVENTS]

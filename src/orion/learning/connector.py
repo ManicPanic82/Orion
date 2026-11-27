@@ -14,6 +14,10 @@ class TrainerConnector(Protocol):
 
 
 class MockTrainerConnector:
+    """Explicitly labelled mock: runs and metrics are simulated, not measured."""
+
+    is_mock = True
+
     def __init__(self) -> None:
         self._runs: dict[str, TrainingRun] = {}
 

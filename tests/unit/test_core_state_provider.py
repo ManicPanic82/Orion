@@ -10,14 +10,16 @@ from orion.state.models import StatusKind
 from orion.ui.core_state_provider import CoreStateProvider
 
 
-def test_core_state_provider_is_real_not_mock(tmp_path: Path) -> None:
+def test_core_state_provider_labels_mock_pipeline(tmp_path: Path) -> None:
     provider = CoreStateProvider(
         core=OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
     )
-    assert provider.is_mock is False
+    # Core wiring is real, but the planner and model host are mocks.
+    assert provider.is_mock is True
     snapshot = provider.snapshot()
-    assert snapshot.is_mock is False
-    assert snapshot.agent.kind is StatusKind.OPERATIONAL
+    assert snapshot.is_mock is True
+    assert snapshot.agent.kind is StatusKind.MOCK
+    assert "mock" in snapshot.agent.detail.lower()
 
 
 def test_core_state_provider_submit_command_runs_the_agent(tmp_path: Path) -> None:
@@ -27,13 +29,13 @@ def test_core_state_provider_submit_command_runs_the_agent(tmp_path: Path) -> No
     provider.start()
     try:
         snapshot = provider.snapshot()
-        assert snapshot.model.kind is StatusKind.OPERATIONAL
-        assert snapshot.agent.kind is StatusKind.OPERATIONAL
+        assert snapshot.model.kind is StatusKind.MOCK
+        assert snapshot.agent.kind is StatusKind.MOCK
         assert snapshot.tasks == ()
 
         result = provider.submit_command("echo hello", "req-1")
         assert result.accepted is True
-        assert result.simulated is False
+        assert result.simulated is True
         assert result.request_id == "req-1"
 
         snapshot = provider.snapshot()

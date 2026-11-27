@@ -41,15 +41,23 @@ Service crash, model host failure, database lock/unavailability, event disconnec
 - Mock provider is labelled mock.
 - Voice failure leaves text path operational.
 - External agent cannot widen Orion permissions.
+- A mock provider is never presented as connected; missing services are `UNAVAILABLE` with a reason.
+- `EXTERNAL` provider mode without injected callables fails closed; configuration cannot supply a callable or secret.
+- Automation roots/allowlist are default-deny and every execution still passes the gateway.
+- Token storage reports its actual mode; fallback is explicit and no token appears in errors or logs.
+- A configured event archive fails closed on invalid/corrupt writes and never changes authoritative SQLite state.
+- Hardware capability reports are presence-only; all validation markers remain `unvalidated` until measured elsewhere.
+- Durable workflow state restores exact review state and consumed budgets; a corrupt store fails closed.
 
 ## 4. Windows validation
 
 Use the project's selected Python version and virtual environment. Document exact PowerShell commands in the implementation README once created.
 
-Prefer:
-- `..venv\Scripts\python.exe -m pytest`
-- `..venv\Scripts\python.exe -m ruff check .`
-- `..venv\Scripts\python.exe -m mypy <configured paths>`
+Prefer (from the repository root):
+- `.\.venv\Scripts\python.exe -m pytest -q`
+- `.\.venv\Scripts\python.exe -m ruff check .`
+- `.\.venv\Scripts\python.exe scripts\smoke_launch.py --offscreen` (Qt window smoke)
+- `.\.venv\Scripts\python.exe scripts\smoke_launch.py --page <page-id> --output artifacts\<name>.png` (real Windows window smoke)
 
 Only run commands for tools actually configured. Do not claim success for skipped commands.
 
@@ -97,3 +105,24 @@ Only run commands for tools actually configured. Do not claim success for skippe
 ## 8. Test reporting
 
 Every implementation handoff includes exact commands, pass/fail/skip counts, environment details relevant to failures, and tests not run. Never invent benchmark values or imply a mock test proves real hardware/runtime support.
+
+## 9. Integration evidence recorded on 2026-11-27
+
+- Full suite: `.\.venv\Scripts\python.exe -m pytest -q` → **619 passed**;
+  `.\.venv\Scripts\python.exe -m ruff check .` → **all checks passed**.
+- Import-order regression: `import orion.models` and `import orion.core` in
+  both orders in fresh interpreters (the `models → core → services → models`
+  cycle was removed by call-time health imports in the model host adapters).
+- GUI smoke: real Windows window opened on Command Centre, Voice, Delegation,
+  Gaming and System Monitor; screenshots retained in `artifacts/`. Voice and
+  Delegation display explicit `MOCK`; Gaming displays `UNAVAILABLE`; System
+  Monitor displays real inventory plus four `unvalidated` capability markers.
+
+## 10. Explicitly not validated
+
+No real inference, trainer, STT/TTS engine, external main-agent transport,
+selected-window capture adapter, GTX 980/Maxwell compatibility, CUDA package
+support, VRAM profiling, inference benchmarks, sustained operation or training
+connector run was performed. Tests use labelled deterministic fakes. A same-user
+Windows DPAPI protect/unprotect round-trip was exercised locally for the token
+file only; that is not an OS-grade isolation guarantee.

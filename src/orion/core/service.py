@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from orion.core.api import OrionApiServer
+from orion.agent.planner import MockPlanner
+from orion.core.api import SCHEMA_VERSION, OrionApiServer
+from orion.core.event_archive import EventArchive
 from orion.core.events import EventStream, OrionEvent
 from orion.core.health import HealthCheck, HealthMonitor, HealthSnapshot, HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
@@ -43,11 +45,6 @@ class OrionCoreStatus:
         }
 
 
-def _process_check() -> HealthCheck:
-    """Build the placeholder process health check for the first slice."""
-    return HealthCheck(name="process", status=HealthStatus.OK, detail="ok")
-
-
 class OrionCore:
     """Independent Orion Core process facade.
 
@@ -64,11 +61,19 @@ class OrionCore:
         host: str = "127.0.0.1",
         port: int = 0,
         services: CoreServices | None = None,
+        event_archive: EventArchive | None = None,
     ) -> None:
+        """Create the facade.
+
+        ``event_archive`` is optional and defaults to ``None``: embedded/default
+        Core keeps events in memory only. Standalone Core injects a durable
+        archive; it is a notification record, never the authoritative state.
+        """
         self.version = version
         self._health_monitor = HealthMonitor()
-        self._health_monitor.register("process", _process_check)
-        self._events = EventStream()
+        self._health_monitor.register("process", self._process_check)
+        self._event_archive = event_archive
+        self._events = EventStream(archive=event_archive)
         self._services = services if services is not None else build_default_services()
         self._api = OrionApiServer((host, port), token=token, core=self)
         self._state = CoreLifecycleState.STOPPED
@@ -102,6 +107,77 @@ class OrionCore:
     def events(self) -> EventStream:
         return self._events
 
+    @property
+    def event_archive(self) -> EventArchive | None:
+        """The injected durable event archive, or ``None`` in embedded mode."""
+        return self._event_archive
+
+    # -- health probes -----------------------------------------------------
+
+    def _process_check(self) -> HealthCheck:
+        """Report the actual lifecycle state rather than a constant ``ok``."""
+        state = self._state.value
+        status = (
+            HealthStatus.FAILED if self._state is CoreLifecycleState.FAILED else HealthStatus.OK
+        )
+        return HealthCheck(name="process", status=status, detail=f"state={state}")
+
+    def _agent_check(self) -> HealthCheck:
+        services = self._services
+        try:
+            planner = getattr(services.agent, "planner", None)
+            planner_name = type(planner).__name__
+            is_mock = bool(getattr(planner, "is_mock", False))
+            services.task_manager.list_tasks()
+        except Exception as exc:
+            return HealthCheck(
+                name="agent",
+                status=HealthStatus.FAILED,
+                detail=f"probe failed: {type(exc).__name__}",
+            )
+        suffix = " (mock)" if is_mock else ""
+        return HealthCheck(
+            name="agent", status=HealthStatus.OK, detail=f"planner={planner_name}{suffix}"
+        )
+
+    def _tasks_check(self) -> HealthCheck:
+        try:
+            count = len(self._services.task_manager.list_tasks())
+        except Exception as exc:
+            return HealthCheck(
+                name="tasks",
+                status=HealthStatus.FAILED,
+                detail=f"probe failed: {type(exc).__name__}",
+            )
+        return HealthCheck(name="tasks", status=HealthStatus.OK, detail=f"{count} durable tasks")
+
+    def _permissions_check(self) -> HealthCheck:
+        try:
+            mode = self._services.permission_gateway.mode.value
+            audit_count = len(self._services.permission_gateway.audit_trail())
+        except Exception as exc:
+            return HealthCheck(
+                name="permissions",
+                status=HealthStatus.FAILED,
+                detail=f"probe failed: {type(exc).__name__}",
+            )
+        return HealthCheck(
+            name="permissions", status=HealthStatus.OK, detail=f"mode={mode}, audit={audit_count}"
+        )
+
+    def _experience_check(self) -> HealthCheck:
+        try:
+            count = len(self._services.experience_recorder.list_experiences())
+        except Exception as exc:
+            return HealthCheck(
+                name="experience",
+                status=HealthStatus.FAILED,
+                detail=f"probe failed: {type(exc).__name__}",
+            )
+        return HealthCheck(
+            name="experience", status=HealthStatus.OK, detail=f"{count} recorded episodes"
+        )
+
     def start(self) -> OrionCoreStatus:
         """Start the Core: STARTING -> READY/DEGRADED/FAILED, then serve API."""
         if self._state is not CoreLifecycleState.STOPPED:
@@ -118,28 +194,14 @@ class OrionCore:
         services = self._services
         # Register the now-connected subsystem health checks so the snapshot
         # and API health endpoint report real state.
-        self._health_monitor.register(
-            "agent",
-            lambda: HealthCheck(name="agent", status=HealthStatus.OK, detail="connected"),
-        )
-        self._health_monitor.register(
-            "tasks",
-            lambda: HealthCheck(name="tasks", status=HealthStatus.OK, detail="connected"),
-        )
-        self._health_monitor.register(
-            "permissions",
-            lambda: HealthCheck(
-                name="permissions",
-                status=HealthStatus.OK,
-                detail=f"mode={services.permission_gateway.mode.value}",
-            ),
-        )
-        self._health_monitor.register(
-            "experience",
-            lambda: HealthCheck(name="experience", status=HealthStatus.OK, detail="connected"),
-        )
-        # Load the mock model profile so Model Manager reports READY.
-        register_mock_model_profile(services.model_manager)
+        self._health_monitor.register("agent", self._agent_check)
+        self._health_monitor.register("tasks", self._tasks_check)
+        self._health_monitor.register("permissions", self._permissions_check)
+        self._health_monitor.register("experience", self._experience_check)
+        # Only a mock host may load the placeholder profile. A real host must
+        # receive a validated real profile from its own configuration.
+        if services.model_manager.is_mock:
+            register_mock_model_profile(services.model_manager)
         self._health_monitor.register("model", services.model_manager.host.health_check)
         self._publish(
             "core.started",
@@ -195,6 +257,78 @@ class OrionCore:
 
     def event_stream(self) -> EventStream:
         return self._events
+
+    # -- authoritative snapshots and event resync --------------------------
+
+    def mock_flags(self) -> dict[str, bool]:
+        """Report which parts of the pipeline are deterministic/mock.
+
+        This is the single source of truth used by both the health probes and
+        every UI presentation of state, so a remote client cannot mistake a
+        mock planner or mock model host for an operational assistant.
+        """
+        planner = getattr(self._services.agent, "planner", None)
+        agent_mock = isinstance(planner, MockPlanner) or bool(getattr(planner, "is_mock", False))
+        return {
+            "agent": agent_mock,
+            "model": bool(getattr(self._services.model_manager, "is_mock", False)),
+        }
+
+    def snapshot_payload(self) -> dict[str, Any]:
+        """Authoritative state for a reconnecting client.
+
+        The event cursor is read *before* the task ledger: any task change that
+        lands after the cursor is replayable through :meth:`events_page`.
+        """
+        cursor = self._events.sequence
+        flags = self.mock_flags()
+        model_status = self._services.model_manager.status
+        mock = flags["agent"] or flags["model"]
+        agent_detail = "Wired to tasks and the permission gateway. " + (
+            "Planning is deterministic mock; no model inference participates."
+            if mock
+            else "Model-driven planning is active."
+        )
+        model_detail = (
+            f"{model_status.state.value} — mock host (no real inference)"
+            if flags["model"]
+            else f"{model_status.state.value} — real host"
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "state": self._state.value,
+            "status": self._status.status.value,
+            "version": self.version,
+            "agent": {"mock": flags["agent"], "detail": agent_detail},
+            "model": {
+                "mock": flags["model"],
+                "state": model_status.state.value,
+                "ready": bool(self._services.model_manager.is_ready),
+                "detail": model_detail,
+            },
+            "tasks": self.objectives_payload(),
+            "events": {"cursor": cursor, "latest_sequence": cursor},
+        }
+
+    def events_page(self, *, after: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Serialize a resync page of real Core events."""
+        page = self._events.since(after=after, limit=limit)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "events": [
+                {
+                    "event_id": event.event_id,
+                    "sequence": event.sequence,
+                    "type": event.type,
+                    "payload": dict(event.payload),
+                    "timestamp": event.timestamp.isoformat(),
+                }
+                for event in page.events
+            ],
+            "next_cursor": page.next_cursor,
+            "latest_sequence": page.latest_sequence,
+            "gap": page.gap,
+        }
 
     # -- events -------------------------------------------------------------
 

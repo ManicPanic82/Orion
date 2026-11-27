@@ -1,7 +1,8 @@
-"""System Monitor view model — real hardware inventory + telemetry."""
+"""System Monitor view model — real hardware inventory, telemetry and capability observations."""
 
 from __future__ import annotations
 
+from orion.hardware.capability import CapabilityReport
 from orion.hardware.manager import HardwareManager
 from orion.hardware.models import HardwareInventory, TelemetrySnapshot
 
@@ -19,6 +20,10 @@ class SystemMonitorViewModel:
 
     def telemetry(self) -> tuple[TelemetrySnapshot, ...]:
         return tuple(self._hardware.get_telemetry())
+
+    def capability(self) -> CapabilityReport:
+        """Conservative capability observations; validation stays unvalidated."""
+        return self._hardware.capability_report()
 
     def refresh(self) -> HardwareInventory:
         """Collect the inventory again and record a telemetry snapshot."""

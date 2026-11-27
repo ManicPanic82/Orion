@@ -41,14 +41,22 @@ from orion.state.provider import StateProvider
 from orion.ui.console_panel import ConsolePanel
 from orion.ui.core_state_provider import CoreStateProvider
 from orion.ui.pages.agent_activity import AgentActivityPage
+from orion.ui.pages.approvals import ApprovalsPage
+from orion.ui.pages.automation import AutomationPage
 from orion.ui.pages.command_centre import CommandCentrePage
+from orion.ui.pages.delegation import DelegationPage
 from orion.ui.pages.experience_learning import ExperienceLearningPage
+from orion.ui.pages.gaming import GamingPage
+from orion.ui.pages.memory import MemoryPage
 from orion.ui.pages.model_manager import ModelManagerPage
 from orion.ui.pages.planned_page import PlannedPage
 from orion.ui.pages.projects import ProjectsPage
 from orion.ui.pages.resident_ai import ResidentAIChatPage
 from orion.ui.pages.settings_page import SettingsPage
 from orion.ui.pages.system_monitor import SystemMonitorPage
+from orion.ui.pages.unavailable_page import UnavailablePage
+from orion.ui.pages.voice import VoicePage
+from orion.ui.pages.workflows import WorkflowsPage
 from orion.ui.tray import TrayController
 from orion.ui.viewmodels.agent_activity_vm import AgentActivityViewModel
 from orion.ui.viewmodels.command_centre_vm import CommandCentreViewModel
@@ -152,7 +160,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         status = self.statusBar()
-        status.addPermanentWidget(MockBadge(status))
+        badge = MockBadge(status)
+        # Show the MOCK marker only when the provider actually uses mock
+        # components; a real provider must not be labelled as simulated.
+        badge.setVisible(bool(getattr(self._provider, "is_mock", False)))
+        self._mock_badge = badge
+        status.addPermanentWidget(badge)
         version = QLabel(f"v{__version__} · {PHASE_LABEL}", status)
         version.setProperty("role", "muted")
         status.addPermanentWidget(version)
@@ -205,53 +218,100 @@ class MainWindow(QMainWindow):
         return rail
 
     def _build_pages(self) -> None:
-        services = getattr(self._provider, "services", None)
+        # A remote provider deliberately refuses direct service access; that
+        # must not abort window construction.
+        try:
+            services = getattr(self._provider, "services", None)
+        except (AttributeError, RuntimeError):
+            services = None
 
         def _planned_or(page_id: str) -> QWidget:
             return PlannedPage(destination(page_id), self._stack)
+
+        def _unavailable_or(page_id: str) -> QWidget:
+            return UnavailablePage(
+                destination(page_id),
+                "This page needs in-process Orion Core services. Connect in embedded "
+                "mode to view it; remote mode exposes only the Core API state.",
+                self._stack,
+            )
 
         for nav_destination in DESTINATIONS:
             page: QWidget
             if nav_destination.id == "command_centre":
                 page = CommandCentrePage(self._command_vm, self._stack)
             elif nav_destination.id == "settings":
-                page = SettingsPage(self._store, self._settings, self._startup, self._stack)
+                page = SettingsPage(
+                    self._store,
+                    self._settings,
+                    self._startup,
+                    self._stack,
+                    provider=self._provider,
+                )
             elif nav_destination.id == "agent_activity":
-                if services is not None:
-                    page = AgentActivityPage(AgentActivityViewModel(self._provider), self._stack)
-                else:
-                    page = _planned_or(nav_destination.id)
+                page = AgentActivityPage(AgentActivityViewModel(self._provider), self._stack)
             elif nav_destination.id == "resident_ai":
-                if services is not None:
-                    page = ResidentAIChatPage(
-                        ResidentAIViewModel(self._provider, self._console), self._stack
-                    )
-                else:
-                    page = _planned_or(nav_destination.id)
+                page = ResidentAIChatPage(
+                    ResidentAIViewModel(self._provider, self._console), self._stack
+                )
             elif nav_destination.id == "system_monitor":
-                if services is not None:
-                    page = SystemMonitorPage(services.hardware_manager, self._stack)
-                else:
-                    page = _planned_or(nav_destination.id)
+                page = (
+                    SystemMonitorPage(services.hardware_manager, self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
             elif nav_destination.id == "model_manager":
-                if services is not None:
-                    page = ModelManagerPage(services.model_manager, self._stack)
-                else:
-                    page = _planned_or(nav_destination.id)
+                page = (
+                    ModelManagerPage(services.model_manager, self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
             elif nav_destination.id == "projects":
-                if services is not None:
-                    page = ProjectsPage(services.project_manager, parent=self._stack)
-                else:
-                    page = _planned_or(nav_destination.id)
+                page = (
+                    ProjectsPage(services.project_manager, parent=self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
+            elif nav_destination.id == "memory":
+                page = (
+                    MemoryPage(getattr(services, "memory_manager", None), parent=self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
             elif nav_destination.id == "experience_learning":
-                if services is not None:
-                    page = ExperienceLearningPage(
+                page = (
+                    ExperienceLearningPage(
                         services.experience_recorder,
                         services.learning_manager,
                         parent=self._stack,
                     )
-                else:
-                    page = _planned_or(nav_destination.id)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
+            elif nav_destination.id == "approvals":
+                page = ApprovalsPage(self._provider, parent=self._stack)
+            elif nav_destination.id == "automation":
+                page = AutomationPage(self._provider, parent=self._stack)
+            elif nav_destination.id == "workflows":
+                page = WorkflowsPage(self._provider, parent=self._stack)
+            elif nav_destination.id == "voice":
+                page = (
+                    VoicePage(self._provider, parent=self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
+            elif nav_destination.id == "delegation":
+                page = (
+                    DelegationPage(self._provider, parent=self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
+            elif nav_destination.id == "gaming":
+                page = (
+                    GamingPage(self._provider, parent=self._stack)
+                    if services is not None
+                    else _unavailable_or(nav_destination.id)
+                )
             else:
                 page = PlannedPage(nav_destination, self._stack)
             self._stack.addWidget(page)
@@ -275,7 +335,13 @@ class MainWindow(QMainWindow):
         if page_id not in self._pages:
             page_id = DEFAULT_PAGE_ID
 
-        self._stack.setCurrentWidget(self._pages[page_id])
+        current = self._pages[page_id]
+        self._stack.setCurrentWidget(current)
+        # Pages are constructed once and reused. Refresh on activation so that
+        # work performed elsewhere in the app is visible when the user returns.
+        refresh = getattr(current, "refresh", None)
+        if callable(refresh):
+            refresh()
 
         button = self._nav_buttons.get(page_id)
         if button is not None and not button.isChecked():
@@ -302,6 +368,23 @@ class MainWindow(QMainWindow):
 
     def page(self, page_id: str) -> QWidget:
         return self._pages[page_id]
+
+    @property
+    def provider(self) -> StateProvider:
+        """The authoritative state provider this window renders."""
+        return self._provider
+
+    def start_provider(self) -> None:
+        """Start provider-owned services (Orion Core) at application bootstrap."""
+        starter = getattr(self._provider, "start", None)
+        if callable(starter):
+            starter()
+
+    def stop_provider(self) -> None:
+        """Stop provider-owned services when the application quits."""
+        stopper = getattr(self._provider, "stop", None)
+        if callable(stopper):
+            stopper()
 
     # -- console preference ----------------------------------------------
 
@@ -473,7 +556,3 @@ class MainWindow(QMainWindow):
     @property
     def console_panel(self) -> ConsolePanel:
         return self._console_panel
-
-    @property
-    def provider(self) -> StateProvider:
-        return self._provider

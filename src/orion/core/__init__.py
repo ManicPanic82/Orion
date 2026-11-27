@@ -9,13 +9,23 @@ manager) that the Workstation embeds.
 
 from orion.core.api import (
     ALLOWED_PATHS,
+    EVENTS_PATH,
     HEALTH_PATH,
     HOST,
     MAX_BODY_BYTES,
+    SCHEMA_VERSION,
+    SNAPSHOT_PATH,
     ApiError,
     OrionApiServer,
 )
-from orion.core.events import EventStream, OrionEvent
+from orion.core.client import (
+    CoreApiClient,
+    CoreApiConfigError,
+    CoreApiError,
+    CoreApiTransportError,
+    Snapshot,
+)
+from orion.core.events import EventPage, EventStream, OrionEvent
 from orion.core.health import HealthCheck, HealthMonitor, HealthSnapshot, HealthStatus
 from orion.core.lifecycle import CoreLifecycleState, LifecycleError, transition
 from orion.core.service import OrionCore, OrionCoreStatus
@@ -23,12 +33,20 @@ from orion.core.supervisor import CoreSupervisor, RestartPolicy
 
 __all__ = [
     "ALLOWED_PATHS",
+    "EVENTS_PATH",
     "HEALTH_PATH",
     "HOST",
     "MAX_BODY_BYTES",
+    "SCHEMA_VERSION",
+    "SNAPSHOT_PATH",
     "ApiError",
+    "CoreApiClient",
+    "CoreApiConfigError",
+    "CoreApiError",
+    "CoreApiTransportError",
     "CoreLifecycleState",
     "CoreSupervisor",
+    "EventPage",
     "EventStream",
     "HealthCheck",
     "HealthMonitor",
@@ -40,5 +58,6 @@ __all__ = [
     "OrionCoreStatus",
     "OrionEvent",
     "RestartPolicy",
+    "Snapshot",
     "transition",
 ]

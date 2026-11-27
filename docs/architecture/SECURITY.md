@@ -63,6 +63,21 @@ Show:
 
 Approval should be specific and time-bounded. Avoid broad “always allow everything” grants. Persistent grants must be explicit, inspectable, and revocable.
 
+Grants, approval decisions and the audit trail are authoritative state: they are persisted transactionally in SQLite (`orion.permissions.store.PermissionStore`) and rehydrated by the gateway at Core startup. A corrupt or unreadable store grants nothing (fail closed); a persistence failure clears in-memory grants and approvals rather than retaining unverifiable authority. Only approval hashes and already-redacted fields are stored.
+
+### Local API authentication (ADR-011)
+
+In remote mode the Core binds to loopback only and requires a bearer token read
+from `<data-dir>/core.token`; the bound port is read from `<data-dir>/core.port`.
+The token is created with an owner-only mode attempt but is plaintext on disk:
+a same-user local process can read it. This is a documented residual risk, not
+OS-grade isolation. Do not run Core elevated, and do not place token contents in
+logs, settings, prompts, or datasets.
+
+Retryable POSTs require an idempotency key; objective submission uses its
+`request_id`. A conflicting reuse is rejected (409), and a non-idempotent POST
+is never replayed blindly after a transport failure.
+
 ## 6. Tool execution isolation
 
 - Use approved working directories.
@@ -70,6 +85,7 @@ Approval should be specific and time-bounded. Avoid broad “always allow everyt
 - Guard against path traversal and unexpected reparse/symlink targets.
 - Use argument arrays where possible; avoid shell-string concatenation.
 - Apply process timeouts and cancellation.
+- The capability executor bounds every handler by the capability timeout (a step may tighten but never extend it) and requests cancellation on expiry; it reports that a non-cooperating handler may still be running rather than claiming it stopped.
 - Capture exit code and bounded stdout/stderr.
 - Limit output size and redact secrets.
 - Use retry policies based on idempotency.

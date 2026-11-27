@@ -21,6 +21,16 @@ from orion.models.host import (
     ModelHostProtocol,
     RuntimeDescription,
 )
+from orion.models.host_real import (
+    BackendCapabilityError,
+    BackendCapabilityProbe,
+    BackendUnavailableError,
+    RealBackendError,
+    RealLocalModelHost,
+    RealModelHost,
+    RealRuntimeDescription,
+    probe_local_backend,
+)
 from orion.models.manager import ModelManager
 from orion.models.profile import (
     SCHEMA_VERSION as PROFILE_SCHEMA_VERSION,
@@ -78,8 +88,16 @@ __all__ = [
     "ProfileRepositoryError",
     "ProfileValidationError",
     "PROFILE_SCHEMA_VERSION",
+    "RealBackendError",
+    "RealLocalModelHost",
+    "RealModelHost",
+    "RealRuntimeDescription",
     "RuntimeDescription",
     "TokenizerRef",
+    "BackendCapabilityError",
+    "BackendCapabilityProbe",
+    "BackendUnavailableError",
+    "probe_local_backend",
     "UnsupportedBackendError",
     "AdapterRequiredError",
     "ModelLoadError",

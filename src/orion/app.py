@@ -23,6 +23,8 @@ from orion import APP_NAME, ORG_NAME, __version__
 from orion.config.paths import DATA_DIR_ENV_VAR, app_data_dir
 from orion.config.settings import Settings
 from orion.config.store import LoadResult, SettingsStore
+from orion.core.client import CoreApiClient
+from orion.core.tokens import TokenError, load_token
 from orion.single_instance import SingleInstanceGuard
 from orion.startup import (
     StartupController,
@@ -30,6 +32,7 @@ from orion.startup import (
     WinRegBackend,
     resolve_launch_command,
 )
+from orion.ui.core_state_provider import CoreStateProvider
 from orion.ui.main_window import MainWindow
 from orion.ui.theme import build_stylesheet
 
@@ -70,6 +73,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help="Console log verbosity (default: WARNING).",
     )
+    parser.add_argument(
+        "--core-mode",
+        choices=["embedded", "remote"],
+        default="embedded",
+        help=(
+            "embedded (default) runs Orion Core in this process; remote connects "
+            "to a separately running 'python -m orion.core' process."
+        ),
+    )
+    parser.add_argument(
+        "--core-url",
+        default=None,
+        metavar="URL",
+        help="Loopback Core API URL in remote mode (default: http://127.0.0.1:<core.port-file>).",
+    )
+    parser.add_argument(
+        "--core-token-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Bearer token file written by Orion Core (default: <data-dir>/core.token).",
+    )
+    parser.add_argument(
+        "--core-port-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="File holding Core's bound port (default: <data-dir>/core.port).",
+    )
     return parser.parse_args(argv)
 
 
@@ -106,6 +138,50 @@ def prepare_application(args: argparse.Namespace) -> QApplication:
     return app
 
 
+def _read_endpoint_file(path: Path, label: str) -> str:
+    """Read a Core handshake file; fail closed when it is missing or empty."""
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise RuntimeError(
+            f"remote Core mode requires {label} at {path} ({type(error).__name__}); "
+            "start 'python -m orion.core' first or use --core-mode embedded."
+        ) from error
+    if not value:
+        raise RuntimeError(f"{label} at {path} is empty; refusing to connect unauthenticated.")
+    return value
+
+
+def build_provider(args: argparse.Namespace) -> CoreStateProvider:
+    """Compose the UI state provider for the requested Core mode."""
+    if args.core_mode == "embedded":
+        return CoreStateProvider()
+    data_dir = app_data_dir()
+    token_file = args.core_token_file or data_dir / "core.token"
+    port_file = args.core_port_file or data_dir / "core.port"
+    try:
+        # Use the same versioned/DPAPI-aware helper as standalone Core. The
+        # typed error never contains the token itself.
+        token = load_token(token_file)
+    except TokenError as error:
+        raise RuntimeError(
+            f"remote Core mode cannot read the Core token file at {token_file} "
+            f"({type(error).__name__}); start 'python -m orion.core' first or use "
+            "--core-mode embedded."
+        ) from None
+    if args.core_url:
+        url = args.core_url
+    else:
+        port_text = _read_endpoint_file(port_file, "Core port file")
+        try:
+            port = int(port_text)
+        except ValueError as error:
+            raise RuntimeError(f"Core port file at {port_file} is not an integer") from error
+        url = f"http://127.0.0.1:{port}"
+    client = CoreApiClient(url, token=token)
+    return CoreStateProvider(client=client)
+
+
 def load_settings() -> tuple[SettingsStore, Settings, LoadResult]:
     store = SettingsStore()
     loaded = store.load()
@@ -128,13 +204,16 @@ def create_main_window(
     store: SettingsStore,
     settings: Settings,
     startup: StartupController | None = None,
+    provider: CoreStateProvider | None = None,
 ) -> MainWindow:
-    window = MainWindow(store=store, settings=settings, startup=startup)
-    # Only keep the process alive after the last window closes when there is a
-    # tray icon to restore it from. Otherwise closing the window must quit.
+    window = MainWindow(store=store, settings=settings, provider=provider, startup=startup)
+    # The UI is a client of Core, not its owner: start the composed services at
+    # bootstrap and stop them when the Qt application is about to exit.
+    window.start_provider()
     app = QApplication.instance()
     if app is not None:
         app.setQuitOnLastWindowClosed(not window.tray_installed)
+        app.aboutToQuit.connect(window.stop_provider)
     return window
 
 
@@ -151,7 +230,7 @@ def create_application(
     app = prepare_application(args)
     store, settings, _loaded = load_settings()
     startup = build_startup(store, settings)
-    window = create_main_window(store, settings, startup)
+    window = create_main_window(store, settings, startup, provider=build_provider(args))
     return app, window, store, startup
 
 
@@ -167,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
 
     store, settings, _loaded = load_settings()
     startup = build_startup(store, settings)
-    window = create_main_window(store, settings, startup)
+    window = create_main_window(store, settings, startup, provider=build_provider(args))
 
     def _restore_window() -> None:
         log.info("activation requested by another launch; restoring the window")

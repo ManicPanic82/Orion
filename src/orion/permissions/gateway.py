@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,18 +20,61 @@ from orion.permissions.models import (
     PolicyDecision,
     canonicalize_resource,
 )
+from orion.permissions.store import PermissionState, PermissionStore
+
+log = logging.getLogger(__name__)
 
 
 class PermissionGateway:
     def __init__(
-        self, *, mode: AutonomyMode = AutonomyMode.SUPERVISED, paused: bool = False
+        self,
+        *,
+        mode: AutonomyMode = AutonomyMode.SUPERVISED,
+        paused: bool = False,
+        store: PermissionStore | None = None,
     ) -> None:
         self._mode = mode
         self._paused = paused
+        self._store = store
         self._grants: dict[str, PermissionGrant] = {}
         self._approvals: dict[str, ApprovalRequest] = {}
         self._audit: list[AuditRecord] = []
         self._lock = threading.RLock()
+        if store is not None:
+            self._restore(store)
+
+    def _restore(self, store: PermissionStore) -> None:
+        """Rehydrate durable permission state; unreadable state grants nothing."""
+        try:
+            state = store.load()
+        except Exception:
+            log.exception("permission state could not be loaded; starting with no grants")
+            state = PermissionState(grants={}, approvals={}, audit=[])
+        self._grants = state.grants
+        self._approvals = state.approvals
+        self._audit = state.audit
+
+    def _on_persistence_failure(self, operation: str) -> None:
+        """Fail closed: never retain unverifiable authority in memory."""
+        log.exception("permission state could not be persisted during %s", operation)
+        self._grants.clear()
+        self._approvals.clear()
+
+    def _save_grant(self, grant: PermissionGrant) -> None:
+        if self._store is None:
+            return
+        try:
+            self._store.save_grant(grant)
+        except Exception:
+            self._on_persistence_failure("grant save")
+
+    def _save_approval(self, approval: ApprovalRequest) -> None:
+        if self._store is None:
+            return
+        try:
+            self._store.save_approval(approval)
+        except Exception:
+            self._on_persistence_failure("approval save")
 
     # -- mode / pause ----------------------------------------------------
 
@@ -62,6 +106,7 @@ class PermissionGateway:
             stored.resource = canonicalize_resource(stored.resource)
             stored.resource_is_canonical = True
             self._grants[stored.grant_id] = stored
+            self._save_grant(stored)
             return copy.deepcopy(stored)
 
     def revoke_grant(self, grant_id: str) -> bool:
@@ -70,6 +115,7 @@ class PermissionGateway:
             if grant is None:
                 return False
             grant.revoked = True
+            self._save_grant(grant)
             return True
 
     def list_grants(self) -> list[PermissionGrant]:
@@ -159,6 +205,7 @@ class PermissionGateway:
         )
         with self._lock:
             self._approvals[approval.approval_id] = copy.deepcopy(approval)
+        self._save_approval(approval)
         self._audit_decision(
             capability_id=capability_id,
             action=action or capability_id,
@@ -185,6 +232,7 @@ class PermissionGateway:
                 raise KeyError(f"approval not found: {approval_id}")
             if approval.is_expired():
                 approval.status = ApprovalStatus.EXPIRED
+                self._save_approval(approval)
                 raise ValueError("approval expired")
             approval.status = ApprovalStatus.APPROVED
             approval.approver = approver
@@ -207,6 +255,8 @@ class PermissionGateway:
                     expires_at=approval.expires_at,
                 )
                 self._grants[grant.grant_id] = grant
+                self._save_grant(grant)
+            self._save_approval(approval)
             return copy.deepcopy(approval)
 
     def deny(
@@ -220,6 +270,7 @@ class PermissionGateway:
             approval.approver = approver
             approval.decided_at = datetime.now(UTC).isoformat()
             approval.rationale = rationale
+            self._save_approval(approval)
             return copy.deepcopy(approval)
 
     def revoke_approval(self, approval_id: str) -> bool:
@@ -228,6 +279,7 @@ class PermissionGateway:
             if approval is None:
                 return False
             approval.status = ApprovalStatus.REVOKED
+            self._save_approval(approval)
             return True
 
     def get_approval(self, approval_id: str) -> ApprovalRequest:
@@ -266,6 +318,10 @@ class PermissionGateway:
                 effective_mode = self._mode
             if isinstance(effective_mode, str):
                 effective_mode = AutonomyMode(effective_mode)
+            # A caller-supplied mode may tighten policy but never weaken the
+            # configured restriction. "Autonomy never grants permission".
+            if self._mode is AutonomyMode.RESTRICTED:
+                effective_mode = AutonomyMode.RESTRICTED
             if self._paused:
                 decision = PolicyDecision(
                     PermissionDecision.DENY,
@@ -358,6 +414,7 @@ class PermissionGateway:
             if approval is not None:
                 if approval.is_expired():
                     approval.status = ApprovalStatus.EXPIRED
+                    self._save_approval(approval)
                 elif (
                     approval.status is ApprovalStatus.APPROVED
                     and not self._approval_binding_violation(
@@ -376,6 +433,7 @@ class PermissionGateway:
                     # One-time consumption.
                     if approval.one_time:
                         approval.status = ApprovalStatus.CONSUMED
+                        self._save_approval(approval)
                     decision = PolicyDecision(
                         PermissionDecision.ALLOW,
                         rationale_code="approval_granted",
@@ -479,3 +537,8 @@ class PermissionGateway:
             step_id=step_id,
         )
         self._audit.append(record)
+        if self._store is not None:
+            try:
+                self._store.append_audit(record)
+            except Exception:
+                self._on_persistence_failure("audit append")

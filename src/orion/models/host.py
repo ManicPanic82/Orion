@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from orion.core.health import HealthCheck, HealthStatus
+if TYPE_CHECKING:  # pragma: no cover - typing only; avoids the models/core cycle
+    from orion.core.health import HealthCheck
+
 from orion.models.errors import (
     AdapterRequiredError,
     ModelLoadError,
@@ -177,6 +179,10 @@ class MockModelHost(BaseHostAdapter):
         )
 
     def health_check(self) -> HealthCheck:
+        # Call-time import avoids the models -> core -> services -> models
+        # package cycle; see also host_real.py.
+        from orion.core.health import HealthCheck, HealthStatus
+
         if self._fail_health:
             return HealthCheck(
                 name="model", status=HealthStatus.FAILED, detail="mock health check failed"

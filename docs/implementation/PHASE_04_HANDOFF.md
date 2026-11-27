@@ -17,6 +17,15 @@ Implemented resident agent and task engine vertical slice:
 - Recovery metadata and safe recovery rules.
 - Event publishing for task lifecycle.
 
+## Status update (2026-11-26, post-review repair)
+
+`CapabilityExecutor` now enforces the declared capability timeout using a
+bounded worker thread; steps may tighten but not extend the capability's limit.
+Timeouts return `error_code="timeout"` and request cancellation without
+claiming a non-cooperating handler was killed. See
+`tests/unit/test_capability_timeout.py`. The agent/tasks import cycle that hid
+behind pytest import order is also fixed (`tests/unit/test_import_cycles.py`).
+
 ## Validation
 
 - `.\.venv\Scripts\python.exe -m pytest` → 179 passed.
