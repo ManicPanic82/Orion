@@ -7,7 +7,7 @@ permission gateway, model manager, experience recorder, and learning manager.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from orion.agent.planner import MockPlanner
 from orion.core.api import SCHEMA_VERSION, OrionApiServer
@@ -17,6 +17,9 @@ from orion.core.health import HealthCheck, HealthMonitor, HealthSnapshot, Health
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.services import CoreServices, build_default_services, register_mock_model_profile
 from orion.tasks.models import Task
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from orion.scheduler import Scheduler
 
 __all__ = ["OrionCore", "OrionCoreStatus"]
 
@@ -75,6 +78,10 @@ class OrionCore:
         self._event_archive = event_archive
         self._events = EventStream(archive=event_archive)
         self._services = services if services is not None else build_default_services()
+        scheduler = getattr(self._services, "scheduler", None)
+        if scheduler is not None:
+            # Scheduler events belong to the Core stream, not a private one.
+            scheduler.attach_events(self._events)
         self._api = OrionApiServer((host, port), token=token, core=self)
         self._state = CoreLifecycleState.STOPPED
         self._status = OrionCoreStatus(
@@ -106,6 +113,11 @@ class OrionCore:
     @property
     def events(self) -> EventStream:
         return self._events
+
+    @property
+    def scheduler(self) -> Scheduler | None:
+        """The Core-owned trigger ticker, or ``None`` when not composed."""
+        return getattr(self._services, "scheduler", None)
 
     @property
     def event_archive(self) -> EventArchive | None:
@@ -203,6 +215,12 @@ class OrionCore:
         if services.model_manager.is_mock:
             register_mock_model_profile(services.model_manager)
         self._health_monitor.register("model", services.model_manager.host.health_check)
+        scheduler = getattr(services, "scheduler", None)
+        if scheduler is not None:
+            # The ticker authorises due triggers through the workflow manager;
+            # it never executes a capability. Health reports its real state.
+            self._health_monitor.register("scheduler", scheduler.health_check)
+            scheduler.start()
         self._publish(
             "core.started",
             {"version": self.version, "agent": "resident", "model": "mock"},
@@ -239,6 +257,9 @@ class OrionCore:
             return self.status
 
         self._state = CoreLifecycleState.STOPPING
+        scheduler = getattr(self._services, "scheduler", None)
+        if scheduler is not None:
+            scheduler.stop()
         self._api.stop()
         self._state = CoreLifecycleState.STOPPED
         self._status = OrionCoreStatus(

@@ -64,6 +64,7 @@ from orion.permissions.gateway import PermissionGateway
 from orion.permissions.models import AutonomyMode
 from orion.permissions.store import PermissionStore
 from orion.projects.manager import ProjectManager
+from orion.scheduler.scheduler import Scheduler
 from orion.tasks.manager import TaskManager
 from orion.tasks.repository import SQLiteTaskRepository
 from orion.voice.manager import VoiceManager
@@ -156,6 +157,9 @@ class CoreServices:
     hardware_manager: HardwareManager
     project_manager: ProjectManager
     workflow_manager: WorkflowManager | None = None
+    # The scheduler ticks triggers and asks the workflow manager to authorise
+    # them; it executes no capability and is started/stopped by the Core facade.
+    scheduler: Scheduler | None = None
     # None is an honest "not configured" state: automation requires explicit
     # approved roots and an executable allowlist before any execution is possible.
     automation_service: AutomationService | None = None
@@ -238,6 +242,9 @@ def build_default_services(
     # Reviewed procedures/goals/triggers, budgets and authorisation history
     # survive a Core restart; enforcement still goes through the same gateway.
     workflow_manager = WorkflowManager(permission_gateway=gateway, store=WorkflowStore(db_path))
+    # A live ticker over the same manager. It authorises due triggers; the
+    # manager still enforces gateway, budgets and stop controls on every fire.
+    scheduler = Scheduler(workflow_manager)
 
     # Voice: injected real providers or explicitly labelled mocks (never a
     # mock presented as a real connected component).
@@ -328,6 +335,7 @@ def build_default_services(
         hardware_manager=hardware_manager,
         project_manager=ProjectManager(),
         workflow_manager=workflow_manager,
+        scheduler=scheduler,
         automation_service=automation_service,
         held_out_evaluator=held_out_evaluator,
         voice_manager=voice_manager,

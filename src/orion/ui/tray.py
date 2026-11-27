@@ -81,6 +81,9 @@ class TrayController(QObject):
     quit_requested = Signal()
     notice_shown = Signal()
     installed = Signal()
+    # title, message, critical. A signal (not a direct call) so a scheduler
+    # thread can request a notification and Qt delivers it on the GUI thread.
+    notification_requested = Signal(str, str, bool)
 
     def __init__(
         self,
@@ -101,6 +104,7 @@ class TrayController(QObject):
         self._retries_left = max(int(retries), 0)
         self._retry_interval_ms = max(int(retry_interval_ms), 1)
         self._retry_timer: QTimer | None = None
+        self.notification_requested.connect(self._show_notification)
 
     # -- lifecycle --------------------------------------------------------
 
@@ -167,6 +171,27 @@ class TrayController(QObject):
 
     def available(self) -> bool:
         return self._icon is not None
+
+    def notify(self, title: str, message: str, *, critical: bool = False) -> bool:
+        """Request a tray notification from any thread.
+
+        Returns ``False`` when no tray icon exists, so a caller can report that
+        nothing was shown instead of claiming delivery.
+        """
+        if self._icon is None:
+            return False
+        self.notification_requested.emit(title, message, bool(critical))
+        return True
+
+    def _show_notification(self, title: str, message: str, critical: bool) -> None:
+        if self._icon is None:
+            return
+        icon = (
+            QSystemTrayIcon.MessageIcon.Warning
+            if critical
+            else QSystemTrayIcon.MessageIcon.Information
+        )
+        self._icon.showMessage(title, message, icon, 8_000 if critical else 6_000)
 
     def shutdown(self) -> None:
         self._stop_retries()
