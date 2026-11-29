@@ -21,6 +21,27 @@ def test_core_starts_into_ready_state_and_serves_the_api() -> None:
     assert core.api.listening is True
 
 
+
+def test_core_started_event_reports_the_composed_model_and_planner() -> None:
+    core = OrionCore()
+    received = []
+    core.events.subscribe(received.append)
+
+    core.start()
+    try:
+        started = next(event for event in received if event.type == "core.started")
+        assert started.payload["model"] == "mock"
+        assert started.payload["planner"] == "MockPlanner"
+        assert started.payload["planner_mock"] is True
+        assert started.payload["model_startup_error"] is None
+
+        snapshot = core.snapshot_payload()
+        assert snapshot["model"]["profile_id"] == "mock-base"
+        assert snapshot["model"]["backend"] == "mock"
+    finally:
+        core.stop()
+
+
 def test_core_health_snapshot_reflects_the_running_state() -> None:
     core = OrionCore()
     core.start()
