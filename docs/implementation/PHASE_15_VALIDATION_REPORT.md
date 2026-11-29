@@ -25,6 +25,23 @@ Date: 2026-11-29
 - Cold-start inference for `tinyllama:latest` took approximately 47 seconds on the first request after model load; the follow-up benchmark request did not complete within 120 seconds, so warm-request timings were not recorded.
 - Orion host timeout was adjusted from 10 seconds to 30 seconds to accommodate model loading while preserving 0.5-second cancellation polling.
 
+## Small-model VRAM benchmark (GTX 1660, 4 GiB target)
+
+Measured peak VRAM during a short completion request with `keep_alive=0`:
+
+| Model | Peak VRAM (MiB) | Fits 4 GiB? | Notes |
+|---|---:|---|---|
+| tinyllama:latest | 1864 | Yes | Fastest cold load (~2.6 s) |
+| qwen3.5:2b | 4240 | No (slightly over) | 44.1 s |
+| qwen2.5-coder:3b | 3528 | Yes | 25.4 s |
+| qwen3:1.7b | 3422 | Yes | 20.1 s |
+| deepseek-r1:1.5b | 2155 | Yes | 21.7 s |
+| phi4-mini:latest | 4775 | No | 34.7 s |
+| qwen2.5-coder:1.5b-base | 2542 | Yes | 15.3 s |
+| gemma3:4b | 4899 | No | 47.3 s |
+
+Baseline desktop VRAM was about 1117-1154 MiB. Models marked "No" exceeded the 4096 MiB target on this workstation.
+
 ## Not validated
 - GTX 980 Maxwell compatibility (hardware not installed).
 - Larger-model VRAM profiles and sustained operation.
