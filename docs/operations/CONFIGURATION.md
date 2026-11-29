@@ -164,11 +164,12 @@ Edit `%APPDATA%\Orion\providers.json` (or the path returned by Orion's
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "provider_mode": "external",
   "model_host": {
     "label": "Ollama",
     "backend": "ollama",
+    "path": "",
     "endpoint": "http://127.0.0.1:11434/v1",
     "model": "your-model-id",
     "api_key_env": ""
@@ -184,6 +185,12 @@ selected ID when Core starts. Restart Orion after changing the file. An
 unreachable endpoint or missing model leaves Core available and Resident AI
 shows the connection error.
 
-The configuration enables the local model host for the existing model-backed
-planner as well as chat. Generated chat text cannot execute tools directly;
-use the explicit task-creation control and existing permission approvals.
+When `provider_mode` is `external`, Core composes the built-in local host and
+creates a resident `ModelProfile` from this descriptor. The same host instance
+is passed to `ModelManager`, `ModelPlanner` and the conversation manager, so
+planning and chat use the selected model. Startup verifies the model is listed,
+performs a health check and a small inference request. If the endpoint or model
+is unavailable, Core remains available in `DEGRADED` state and exposes the
+model error in its startup event and snapshot; it does not silently switch to a
+mock. Generated chat text cannot execute tools directly; use the explicit
+task-creation control and existing permission approvals.
