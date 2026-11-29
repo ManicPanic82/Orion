@@ -44,7 +44,6 @@ from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.mock import register_mock_capabilities
 from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
-from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.delegation.manager import DelegationManager
 from orion.delegation.provider import MockDelegationProvider
 from orion.delegation.provider_real import RealDelegationProvider
@@ -58,6 +57,7 @@ from orion.learning.manager import LearningManager
 from orion.learning.store import LearningStore
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
+from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.models.host import ModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
