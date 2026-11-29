@@ -24,7 +24,6 @@ def test_core_starts_into_ready_state_and_serves_the_api() -> None:
     assert core.api.listening is True
 
 
-
 def test_core_started_event_reports_the_composed_model_and_planner() -> None:
     core = OrionCore()
     received = []
@@ -43,7 +42,6 @@ def test_core_started_event_reports_the_composed_model_and_planner() -> None:
         assert snapshot["model"]["backend"] == "mock"
     finally:
         core.stop()
-
 
 
 def test_core_keeps_api_available_and_reports_real_model_startup_failure(tmp_path) -> None:
