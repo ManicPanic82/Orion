@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from orion.automation.wiring import automation_config_from_providers
 from orion.agent.planner_model import ModelPlanner
+from orion.automation.wiring import automation_config_from_providers
 from orion.config.providers import (
     SCHEMA_VERSION,
     AutomationProviderConfig,
