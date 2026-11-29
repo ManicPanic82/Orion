@@ -12,13 +12,15 @@ subsystems the roadmap phases introduce into the resident agent pipeline:
   (Phase 4) that plans via the registry and executes through the executor,
   which gates through the permission gateway (Phase 5).
 - :class:`~orion.models.manager.ModelManager` — model profile lifecycle (Phase 3)
-  backed by the mock host until a real backend lands.
+  backed by a labelled mock by default or a configured local model host.
 
 Real provider boundaries (voice, delegation, gaming, automation scope, model
-host, trainer and evaluator) are opt-in. They are injected as callables/adapters
-here; :class:`orion.config.providers.ProviderConfiguration` describes only
-non-secret selections and never supplies a callable. Without injection the
-labelled mocks remain in use and gaming stays honestly unavailable.
+host, trainer and evaluator) are opt-in. Ollama and LM Studio model hosts are
+composed from validated loopback descriptors; other real providers are injected
+as callables/adapters. :class:`orion.config.providers.ProviderConfiguration`
+describes only non-secret selections and never supplies a callable. Without
+selection or injection the labelled mocks remain in use and gaming stays
+honestly unavailable.
 
 This module deliberately holds no UI or Qt code: it is pure domain composition,
 so the Workstation embeds it and the standalone ``orion-core`` process can own
@@ -196,11 +198,12 @@ def build_default_services(
 
     Tasks, experiences, memories and learning provenance are durable (SQLite).
     Real voice/delegation/gaming/automation integrations must be injected
-    explicitly; without injection the plainly labelled mocks remain in use and
-    gaming stays unavailable. ``provider_config`` selects capabilities but is
-    non-secret and never supplies a callable; EXTERNAL selections without the
-    matching injection raise :class:`ProviderConfigurationError` rather than
-    presenting a mock as real.
+    explicitly. Ollama and LM Studio are composed from validated loopback
+    descriptors in EXTERNAL mode. Without selection/injection the plainly
+    labelled mocks remain in use and gaming stays unavailable.
+    ``provider_config`` is non-secret and never supplies a callable; unsupported
+    EXTERNAL selections without matching injection raise
+    :class:`ProviderConfigurationError` rather than presenting a mock as real.
     """
     from orion.config.paths import app_data_dir
 
