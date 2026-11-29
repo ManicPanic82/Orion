@@ -223,14 +223,19 @@ class OrionCore:
         self._health_monitor.register("experience", self._experience_check)
         # Only a mock host may load the placeholder profile. A real host must
         # receive a validated real profile from its own configuration.
+        model_startup_error: str | None = None
         if services.model_manager.is_mock:
             register_mock_model_profile(services.model_manager)
         elif (
-            getattr(services, "configured_model_profile", None) is not None
+            services.configured_model_profile is not None
             and not services.model_manager.is_ready
         ):
-            with suppress(Exception):
+            try:
                 services.model_manager.load_profile(services.configured_model_profile)
+            except Exception as exc:
+                # Keep Core/API available in DEGRADED mode, but never hide a
+                # failed real-model startup behind a healthy-looking mock.
+                model_startup_error = str(exc)
         self._health_monitor.register("model", services.model_manager.host.health_check)
         scheduler = getattr(services, "scheduler", None)
         if scheduler is not None:
@@ -238,9 +243,29 @@ class OrionCore:
             # it never executes a capability. Health reports its real state.
             self._health_monitor.register("scheduler", scheduler.health_check)
             scheduler.start()
+        active_profile = services.model_manager.active_profile
+        planner = getattr(services.agent, "planner", None)
         self._publish(
             "core.started",
-            {"version": self.version, "agent": "resident", "model": "mock"},
+            {
+                "version": self.version,
+                "agent": "resident",
+                "planner": type(planner).__name__,
+                "planner_mock": bool(getattr(planner, "is_mock", False)),
+                "model": (
+                    "mock"
+                    if services.model_manager.is_mock
+                    else (
+                        active_profile.profile_id_or_name
+                        if active_profile is not None
+                        else "unavailable"
+                    )
+                ),
+                "model_backend": (
+                    active_profile.base_model.backend if active_profile is not None else None
+                ),
+                "model_startup_error": model_startup_error,
+            },
         )
 
         snapshot = self._health_monitor.snapshot(state=self._state)
