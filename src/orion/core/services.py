@@ -44,6 +44,7 @@ from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.mock import register_mock_capabilities
 from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
+from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.delegation.manager import DelegationManager
 from orion.delegation.provider import MockDelegationProvider
 from orion.delegation.provider_real import RealDelegationProvider
@@ -172,6 +173,7 @@ class CoreServices:
     gaming_manager: GamingManager | None = None
     events: Any = field(default=None)
     conversation_manager: Any = None
+    configured_model_profile: ModelProfile | None = None
     startup_timestamp: str = field(default_factory=_utc_now)
 
 
@@ -204,12 +206,39 @@ def build_default_services(
 
     if provider_config is not None and not isinstance(provider_config, ProviderConfiguration):
         raise TypeError("provider_config must be an orion.config.providers.ProviderConfiguration")
+    configured_model_profile: ModelProfile | None = None
     if provider_config is not None:
         problems = provider_config.validate()
         if problems:
             raise ProviderConfigurationError(
                 "invalid provider configuration: " + "; ".join(problems)
             )
+
+        # Built-in loopback model adapters are safe to compose from the
+        # non-secret descriptor. Other external providers still require
+        # explicit injection and never fall back to a mock.
+        descriptor = provider_config.model_host
+        if (
+            model_host is None
+            and provider_config.provider_mode is ProviderMode.EXTERNAL
+            and descriptor.backend in {"ollama", "lm_studio"}
+            and descriptor.is_configured()
+        ):
+            model_host = OpenAICompatibleLocalModelHost(
+                descriptor.backend,
+                endpoint=descriptor.endpoint or None,
+                api_key_env=descriptor.api_key_env,
+            )
+            configured_model_profile = ModelProfile(
+                profile_id=f"resident-{descriptor.backend}",
+                name=descriptor.label or f"Orion Resident ({descriptor.backend})",
+                base_model=descriptor.model,
+                backend=descriptor.backend,
+                context_limit=32768,
+                generation_limit=1024,
+                compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
+            )
+
         _require_external_injections(
             provider_config,
             model_host=model_host,
@@ -399,6 +428,7 @@ def build_default_services(
         delegation_manager=delegation_manager,
         gaming_manager=gaming_manager,
         conversation_manager=_build_conversation_manager(db_path, model_manager),
+        configured_model_profile=configured_model_profile,
     )
 
 
