@@ -225,7 +225,10 @@ class OrionCore:
         # receive a validated real profile from its own configuration.
         if services.model_manager.is_mock:
             register_mock_model_profile(services.model_manager)
-        elif services.configured_model_profile is not None and not services.model_manager.is_ready:
+        elif (
+            getattr(services, "configured_model_profile", None) is not None
+            and not services.model_manager.is_ready
+        ):
             with suppress(Exception):
                 services.model_manager.load_profile(services.configured_model_profile)
         self._health_monitor.register("model", services.model_manager.host.health_check)

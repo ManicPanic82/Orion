@@ -154,7 +154,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                 "max_tokens": max_tokens or profile.generation_limit,
             }
             request = self._request("POST", f"{self.endpoint}/chat/completions", payload)
-            with urlopen(request, timeout=min(self._timeout_s, 10.0)) as response:
+            with urlopen(request, timeout=min(self._timeout_s, 30.0)) as response:
                 # Retain the longer connection timeout for model startup, then
                 # poll the stream socket frequently so stop requests are prompt.
                 with suppress(AttributeError, OSError):
@@ -227,7 +227,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
 
     def _available_models(self) -> set[str]:
         request = self._request("GET", f"{self.endpoint}/models")
-        with urlopen(request, timeout=min(self._timeout_s, 10.0)) as response:
+        with urlopen(request, timeout=min(self._timeout_s, 30.0)) as response:
             payload = json.loads(response.read().decode("utf-8"))
         models = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(models, list):
@@ -274,4 +274,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                 raise
         if parts.path not in {"", "/v1"}:
             raise ValueError("model endpoint base path must be empty or /v1")
-        return f"http://{parts.netloc}{parts.path.rstrip('/')}/v1".rstrip("/")
+        path = parts.path.rstrip("/")
+        if path != "/v1":
+            path = "/v1"
+        return f"http://{parts.netloc}{path}"
