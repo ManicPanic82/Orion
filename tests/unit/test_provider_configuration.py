@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from orion.automation.wiring import automation_config_from_providers
+from orion.agent.planner_model import ModelPlanner
 from orion.config.providers import (
     SCHEMA_VERSION,
     AutomationProviderConfig,
@@ -21,6 +22,8 @@ from orion.config.providers import (
     ProviderDescriptor,
     ProviderMode,
 )
+from orion.core.services import build_default_services
+from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 
 
 def _workspace(tmp_path: Path) -> tuple[Path, Path]:
@@ -197,6 +200,58 @@ def test_local_model_provider_configuration_and_v1_upgrade() -> None:
         model_host=replace(local.model_host, endpoint="http://models.example/v1"),
     )
     assert any("loopback" in issue for issue in unsafe.validate())
+
+
+
+def test_external_ollama_configuration_composes_shared_real_host(tmp_path: Path) -> None:
+    config = ProviderConfiguration(
+        provider_mode=ProviderMode.EXTERNAL,
+        model_host=ProviderDescriptor(
+            label="Ollama",
+            backend="ollama",
+            model="qwen2.5-coder:3b",
+            endpoint="http://127.0.0.1:11434/v1",
+        ),
+    )
+
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        provider_config=config,
+    )
+
+    host = services.model_manager.host
+    assert isinstance(host, OpenAICompatibleLocalModelHost)
+    assert host.is_mock is False
+    assert isinstance(services.agent.planner, ModelPlanner)
+    assert services.agent.planner.is_mock is False
+    assert services.agent.planner._host is host
+    assert services.configured_model_profile is not None
+    assert services.configured_model_profile.base_model.identity == "qwen2.5-coder:3b"
+    assert services.configured_model_profile.base_model.backend == "ollama"
+    assert services.configured_model_profile.compatibility["endpoint"] == (
+        "http://127.0.0.1:11434/v1"
+    )
+
+
+def test_local_model_descriptor_does_not_override_mock_mode(tmp_path: Path) -> None:
+    config = ProviderConfiguration(
+        provider_mode=ProviderMode.MOCK,
+        model_host=ProviderDescriptor(
+            label="Ollama",
+            backend="ollama",
+            model="qwen2.5-coder:3b",
+            endpoint="http://127.0.0.1:11434/v1",
+        ),
+    )
+
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        provider_config=config,
+    )
+
+    assert services.model_manager.is_mock is True
+    assert getattr(services.agent.planner, "is_mock", False) is True
+    assert services.configured_model_profile is None
 
 
 def test_no_secret_or_callable_can_be_persisted(tmp_path: Path) -> None:
