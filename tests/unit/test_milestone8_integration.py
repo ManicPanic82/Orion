@@ -40,7 +40,8 @@ import pytest
 from orion.agent.models import PlannedStep
 from orion.agent.planner import MockPlanner
 from orion.automation import AutomationConfig
-from orion.capabilities.models import Capability, IdempotencyClass as CapabilityIdempotency
+from orion.capabilities.models import Capability
+from orion.capabilities.models import IdempotencyClass as CapabilityIdempotency
 from orion.core.service import OrionCore
 from orion.core.services import build_default_services
 from orion.permissions import PermissionDecision, PermissionGrant
@@ -48,8 +49,6 @@ from orion.state.models import TaskState as UiTaskState
 from orion.tasks.manager import TaskNeedsRecovery
 from orion.tasks.models import Task, TaskState, TaskStepState
 from orion.ui.core_state_provider import CoreStateProvider
-
-
 
 
 class _DeterministicPlanner:
