@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from urllib.error import HTTPError
@@ -82,6 +83,22 @@ def test_client_rejects_missing_or_embedded_token() -> None:
         CoreApiClient(f"http://{HOST}:8765", token="")
     with pytest.raises(CoreApiConfigError):
         CoreApiClient(f"http://user:pass@{HOST}:8765", token=TOKEN)
+
+
+def test_remote_resident_ai_conversation_stream_round_trip(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+    conversation = client.create_conversation("Remote chat")
+    received: list[str] = []
+    result = client.stream_conversation_message(
+        conversation.conversation_id, "hello", on_delta=received.append
+    )
+    saved = client.conversation(conversation.conversation_id)
+    assert result["type"] == "done"
+    assert "".join(received)
+    assert [message["role"] for message in saved["messages"]] == ["user", "assistant"]
+    assert saved["messages"][-1]["status"] == "complete"
+    assert client.resident_ai_status()["mock"] is True
 
 
 def test_api_server_rejects_non_loopback_bind() -> None:
@@ -217,7 +234,17 @@ def test_core_restart_preserves_authoritative_task_and_does_not_replay_events(
     try:
         client = _client(first)
         task = client.submit_objective("echo durable", request_id="req-restart")
-        client.run_task(task.task_id, request_id="run-restart")
+        deadline = time.monotonic() + 3
+        while task.state != "awaiting_approval":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            task = client.objective_tasks(task.task_id)[0]
+        client.approve_task(task.task_id, task.plan_hash, request_id="approve-restart")
+        deadline = time.monotonic() + 3
+        while task.state != "completed":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            task = client.objective_tasks(task.task_id)[0]
         first.stop()
     finally:
         first.stop()
@@ -252,7 +279,12 @@ def test_remote_provider_keeps_task_state_authoritative_across_ui_disconnect(
         assert before.agent.kind is StatusKind.MOCK
         assert len(before.tasks) == 1
         task_id = before.tasks[0].task_id
-        assert before.tasks[0].state.value == "completed"
+        deadline = time.monotonic() + 3
+        while before.tasks[0].state.value == "created":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            before = first_ui.snapshot()
+        assert before.tasks[0].state.value == "awaiting_approval"
     finally:
         # UI disconnect: only the client closes; Core keeps running and owning
         # the durable task.
@@ -268,7 +300,9 @@ def test_remote_provider_keeps_task_state_authoritative_across_ui_disconnect(
     try:
         after = second_ui.snapshot()
         assert [task.task_id for task in after.tasks] == [task_id]
-        assert after.tasks[0].state.value == "completed"
+        assert after.tasks[0].state.value == "awaiting_approval"
+        approved = second_ui.approve_task(task_id, after.tasks[0].plan_hash)
+        assert approved.state in {"running", "planned"}
 
         published = core.publish("objective.submitted", {"task_id": task_id})
         resumed = second_ui.snapshot()

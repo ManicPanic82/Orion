@@ -224,7 +224,11 @@ def test_unsafe_running_task_is_quarantined_and_not_resumed() -> None:
         capability_id="charge_card",
         idempotency=TaskIdempotency.NON_IDEMPOTENT,
     )
-    task = manager.create_task(manager.create_objective("charge"), steps=[step])
+    task = manager.create_task(manager.create_objective("charge"))
+    manager.begin_proposal(task.task_id)
+    task = manager.set_plan(task.task_id, [step], plan_hash="plan")
+    manager.update_task(task.task_id, approval_status="approved", approved_plan_hash="plan")
+    manager._active.discard(task.task_id)
     manager.update_task(task.task_id, state=TaskState.RUNNING)
     manager.update_step(task.task_id, step.step_id, state=TaskStepState.RUNNING)
 
@@ -246,7 +250,10 @@ def test_unsafe_running_task_is_quarantined_and_not_resumed() -> None:
         )
     )
     agent = ResidentAgent(task_manager=manager, registry=registry, executor=MustNotExecute())
-    assert agent.run_task(task.task_id).state is TaskState.PAUSED
+    from orion.tasks.manager import TaskNeedsRecovery
+
+    with pytest.raises(TaskNeedsRecovery):
+        agent.run_task(task.task_id)
 
 
 def test_supervisor_terminates_running_child_on_shutdown() -> None:

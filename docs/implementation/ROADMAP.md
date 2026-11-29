@@ -116,6 +116,16 @@ Exit criteria:
 - Cancellation is effective.
 - UI displays authoritative task state.
 
+**Implementation status (2026-11-27):** task execution claims are atomic per
+task, independent tasks can run concurrently, and state transitions reject
+illegal or terminal reruns. Cancellation remains requested until execution
+returns; timeouts with a possibly live handler are paused and quarantined for
+reconciliation. Command Centre submissions, refreshes and cancellations run
+off the Qt thread in embedded and remote Core modes. Remote mode exposes its
+supported task surface in Command Centre; in-process-only pages explain their
+availability boundary. Device/UI and non-cooperative-handler behavior still
+requires the broader platform validation appropriate to later phases.
+
 ## Phase 5 — Adaptive Autonomy and Permission Gateway
 
 **Goal:** Deterministic control of all side effects.
@@ -248,10 +258,34 @@ Exit criteria:
 - Commands run under defined identity and environment.
 - No unrestricted shell is exposed to the model.
 
-**Implementation status (2026-11-27):** execution service and hardened
+**Implementation status (2026-11-28):** execution service and hardened
 default-deny facade are implemented; approved roots and executable allowlist
 are configurable in `providers.json` but empty by default, so no command runs
 until a user configures them explicitly. Automation UI is read-only.
+
+Milestone 7 restricted-execution hardening is complete and verified on
+`integration/vertical-slice` (see `MILESTONE_7_SECURITY_REPORT.md`):
+
+- every run passes through the Permission Gateway as a non-idempotent action,
+  with the full canonical request (resolved executable + file identity, exact
+  arguments, working directory, controlled environment, timeout, output cap)
+  bound into the approval hash;
+- Windows children are launched suspended, assigned to a kill-on-close Job
+  Object, resumed only after assignment, and the job is closed after every run
+  so descendants are reaped; containment failure fails closed;
+- shells and script launchers are refused even if allowlisted, arguments are
+  structured arrays with `shell=False`, the child environment is a fixed
+  inherited allowlist plus a deterministic `PATH`, and working directories are
+  confined to approved roots;
+- `termination_confirmed` reports whether exit was actually observed;
+- `tests/unit/test_process_security.py` covers termination, executable
+  substitution, argument/shell/env injection, stale approvals and uncertain
+  cancellation; full suite: 826 passed, `ruff check .` clean.
+
+Known limitation: an approved general-purpose interpreter can still spawn
+arbitrary programs; the allowlist and Job Object constrain the launched process
+and its lifecycle, not interpreter behaviour. OS-level isolation (sandbox or
+low-privilege account) remains future work.
 
 ## Phase 11 — Project Intelligence
 
@@ -314,10 +348,13 @@ Exit criteria:
 - Notifications respect priority and quiet hours.
 
 **Implementation status (2026-11-27):** procedures, goals, triggers, budgets and
-authorisation records survive restart in versioned SQLite; enforcement still
-requires gateway approval and authorisations are `simulated=True`. Triggers are
-evaluated on demand, not by a live scheduler; scheduled background firing and
-real notification delivery remain outstanding.
+authorisation records survive restart in versioned SQLite. The Core starts and
+stops a bounded background ticker with its lifecycle; each due trigger is
+re-checked by the workflow manager under a per-trigger lock and authorised
+through the gateway. Authorisations remain `simulated=True`; no capability is
+executed by the ticker. Notification status distinguishes an accepted request
+from confirmed display. The default Core has no notification sink configured,
+so OS notification display is not validated and is reported unavailable.
 
 ## Phase 14 — Gaming and visual interaction
 
@@ -362,7 +399,13 @@ Exit criteria:
 - Performance and stability reports are retained.
 - Existing training environment has not been damaged.
 
-**Implementation status (2026-11-27):** hardware inventory is collected from
+**Implementation status (2026-11-27):** Resident AI now reuses `ModelManager`
+and the existing model host seam with opt-in Ollama and LM Studio local
+OpenAI-compatible endpoints. Conversations persist in Core SQLite, stream over
+embedded and authenticated remote Core interfaces, and run on UI workers.
+Task creation remains an explicit user action through the existing task and
+Permission Gateway pipeline. This provides a local inference integration, not
+a measured hardware/runtime validation. Hardware inventory is collected from
 the live system; a versioned capability report shows observation-only backend
 signal and four explicit `unvalidated` markers in System Monitor. No inference
 benchmark, Maxwell compatibility check, VRAM profile, training connector run or
@@ -379,3 +422,66 @@ expanded Phase 15 handoff and ADR-015.
 - Security invariants are tested at capability boundaries.
 - Keep the active phase small; defer unrelated improvements.
 - Update this roadmap when scope changes, with a decision record.
+
+## Phase 16 — Approval-driven capability execution
+
+**Goal:** Make every planned capability action reviewable and require explicit user approval before execution.
+
+Implement:
+- Persist task plans in `AWAITING_APPROVAL` with a digest over the objective, user inputs, dependencies and trusted capability metadata.
+- Display step parameters, expected outcomes, risk and dependencies in Command Centre.
+- Add explicit approve-and-run and reject actions in embedded and remote Core modes.
+- Bind Permission Gateway approvals to the exact task, step, resource, scope and arguments; keep them one-time and short-lived.
+- Reject stale plans and all execution requests that lack a matching approved digest.
+- Preserve the current mock capability boundary; do not claim real filesystem or external capability execution.
+
+Exit criteria:
+- New tasks stop at a persisted review state; rejected plans are terminal and have no side effects.
+- Editing a plan or changing capability policy invalidates the approval.
+- Duplicate approval/run requests cannot execute steps twice.
+- Embedded and remote paths show the same parameters and authoritative task states.
+- Unit, API and UI tests prove approval, rejection, cancellation and stale-plan behaviour.
+
+**Implementation status (2026-11-27):** complete. New objective submission persists immediately and queues proposal generation on a Core worker. Validated proposals stop in `awaiting_approval`, display inputs/outcomes/dependencies/trusted risk in Command Centre, and support approval or rejection in embedded and remote modes. The approved digest is checked before execution and each step; per-step Permission Gateway approvals are exact, short-lived and one-time. Focused task, API and UI coverage passes; complete suite reports 772 passing tests, Ruff passes, and the offscreen launch smoke passes. Registered handlers remain mock-only; this milestone adds no real side-effect capability.
+
+## Phase 17 — Real read-only filesystem capabilities
+
+**Goal:** Provide a small, useful real capability set without weakening the existing plan review and Permission Gateway boundaries.
+
+Implement:
+- Register bounded directory listing, file metadata, UTF-8 text reading and text search operations.
+- Restrict access to a dedicated data-directory workspace by default; allow only explicitly configured existing roots otherwise.
+- Reject traversal, sensitive path names, symlinks/junctions/reparse points, unsupported/binary files and over-limit operations.
+- Require explicit plan review and per-step `files.read` Permission Gateway approval.
+- Record redacted execution lifecycle audit; keep file content out of experience records while making bounded results visible to the task owner.
+- Expose real task results in embedded and remote Command Centre views.
+
+Exit criteria:
+- Path confinement, reparse rejection, bounds, cancellation, approval and audit are covered by regression tests.
+- Embedded and remote task result flows return the bounded requested result.
+- Isolated temporary-workspace smoke, offscreen UI launch, focused/full tests, repository Ruff and diff checks pass.
+- Documentation states the workspace configuration and residual limits; no write/delete/execute capability is introduced.
+
+**Implementation status (2026-11-27):** complete for the stated vertical slice. The four read-only operations are registered in Core with a default isolated workspace and optional configured roots. They reuse Phase 16 review, exact one-time gateway approvals and persisted audit. Capability/config/task/UI focused coverage passed (37 tests), the full suite passed (780 tests), repository Ruff passed, the offscreen Command Centre launch passed, the isolated real-capability smoke completed an approved read with four audit records, and `git diff --check` passed. Content is bounded and common secret formats are redacted, but redaction is heuristic and is not a substitute for reviewing content before sharing it with a model. No write, rename, delete or execute capability was added.
+
+## Phase 18 — Controlled workspace writes
+
+**Goal:** Add narrowly bounded workspace creation and modification while keeping all side effects in the existing approval and Permission Gateway path.
+
+Implement:
+- Add create-only text-file, digest-checked text replacement and single-level directory creation.
+- Reuse workspace roots, path checks and Windows reparse/final-handle protections.
+- Show proposed creation text or unified replacement diff in the plan review UI before approval.
+- Bind replacement to the exact target content digest observed during preparation and refuse stale targets.
+- Enforce UTF-8 text allowlisting, content/file bounds, exclusive create, atomic replacement where supported and recovery backup retention.
+- Audit write outcomes without storing file bodies; keep experience records redacted.
+- Carry review preview and structured results over embedded and remote Core task payloads.
+
+Exit criteria:
+- Writes cannot begin before plan and exact gateway approvals; modified plans and stale file contents are rejected.
+- Creation cannot overwrite; replacement retains a recoverable prior version; directory creation does not recursively create parents.
+- Cancellation, duplicate execution, bounds, path confinement, reparse protection, error recovery, audit, UI preview and remote Core are covered by regression tests.
+- Focused/full tests, repository Ruff, offscreen UI launch, Command Centre review smoke, isolated real-write smoke and diff checks pass.
+- No delete, rename, arbitrary patch, shell, or unrestricted launch capability is introduced.
+
+**Implementation status (2026-11-27):** complete for the stated vertical slice. The three write capabilities and plan-bound previews/digests are wired through Phase 16 approval and embedded/remote Core task views. Focused cross-layer tests passed (55); the full suite passed (790); repository Ruff and compile checks passed; offscreen Command Centre launch and Qt review-preview coverage passed; the isolated real-write smoke created, replaced and created a directory through separately reviewed tasks and verified the recovery backup; `git diff --check` passed. Windows replacement uses `ReplaceFileW` to preserve the prior file atomically. In-process replacements serialize; a narrow race with a separate OS process between the final digest check and replacement remains documented in ADR-019.

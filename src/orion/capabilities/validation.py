@@ -1,0 +1,80 @@
+"""Strict, dependency-free validation for capability input schemas."""
+
+from __future__ import annotations
+
+from typing import Any
+
+_SUPPORTED = {
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "enum",
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+}
+
+
+def validate_capability_input(schema: dict[str, Any], value: dict[str, Any]) -> list[str]:
+    """Return validation problems; unsupported schema keywords fail closed."""
+    if not schema:
+        return []
+    problems: list[str] = []
+    _validate(schema, value, "$", problems)
+    return problems
+
+
+def _validate(schema: dict[str, Any], value: Any, path: str, problems: list[str]) -> None:
+    if not isinstance(schema, dict) or set(schema) - _SUPPORTED:
+        problems.append(f"{path}: unsupported capability input schema")
+        return
+    kind = schema.get("type")
+    valid_types = {
+        "object": lambda item: isinstance(item, dict),
+        "array": lambda item: isinstance(item, list),
+        "string": lambda item: isinstance(item, str),
+        "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
+        "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool),
+        "boolean": lambda item: isinstance(item, bool),
+        "null": lambda item: item is None,
+    }
+    if kind not in valid_types or not valid_types[kind](value):
+        problems.append(f"{path}: expected {kind or 'a supported type'}")
+        return
+    if "enum" in schema and value not in schema["enum"]:
+        problems.append(f"{path}: value is outside the allowed set")
+    if kind == "object":
+        properties = schema.get("properties", {})
+        required = schema.get("required", [])
+        if not isinstance(properties, dict) or not isinstance(required, list):
+            problems.append(f"{path}: invalid object schema")
+            return
+        for key in required:
+            if key not in value:
+                problems.append(f"{path}.{key}: required value is missing")
+        if schema.get("additionalProperties", False) is False:
+            for key in value.keys() - properties.keys():
+                problems.append(f"{path}.{key}: additional input is not allowed")
+        for key, child in value.items():
+            child_schema = properties.get(key)
+            if child_schema is not None:
+                _validate(child_schema, child, f"{path}.{key}", problems)
+    elif kind == "array":
+        if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", 10000):
+            problems.append(f"{path}: array length is out of range")
+        if "items" in schema:
+            for index, child in enumerate(value):
+                _validate(schema["items"], child, f"{path}[{index}]", problems)
+    elif kind == "string":
+        if len(value) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", 100000):
+            problems.append(f"{path}: string length is out of range")
+    elif kind in {"integer", "number"}:
+        if "minimum" in schema and value < schema["minimum"]:
+            problems.append(f"{path}: number is below its minimum")
+        if "maximum" in schema and value > schema["maximum"]:
+            problems.append(f"{path}: number exceeds its maximum")

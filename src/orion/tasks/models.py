@@ -12,12 +12,14 @@ from uuid import uuid4
 class TaskState(StrEnum):
     CREATED = "created"
     PLANNED = "planned"
+    AWAITING_APPROVAL = "awaiting_approval"
     RUNNING = "running"
     PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
     PARTIAL = "partial"
+    REJECTED = "rejected"
 
     # Aliases used by some callers.
     PENDING = "created"
@@ -33,10 +35,26 @@ class TaskStepState(StrEnum):
     SKIPPED = "skipped"
 
 
+class CancellationStatus(StrEnum):
+    NONE = "none"
+    REQUESTED = "requested"
+    CONFIRMED = "confirmed"
+    UNCERTAIN = "uncertain"
+
+
 class IdempotencyClass(StrEnum):
     READ_ONLY = "read_only"
     IDEMPOTENT = "idempotent"
     NON_IDEMPOTENT = "non_idempotent"
+
+
+class RecoveryDecision(StrEnum):
+    SAFE_TO_RESUME = "safe_to_resume"
+    REQUIRES_REPLANNING = "requires_replanning"
+    REQUIRES_NEW_APPROVAL = "requires_new_approval"
+    REQUIRES_HUMAN_INTERVENTION = "requires_human_intervention"
+    UNCERTAIN_OUTCOME = "uncertain_outcome"
+    TERMINAL_FAILURE = "terminal_failure"
 
 
 class ObjectiveState(StrEnum):
@@ -84,6 +102,16 @@ class TaskStep:
     error: str | None = None
     retry_count: int = 0
     timeout_s: float = 30.0
+    expected_outcome: str = ""
+    review_preview: str = ""
+    dependencies: list[str] = field(default_factory=list)
+    risk: str = "low"
+    approval_required: bool = False
+    permission_approval_ids: list[str] = field(default_factory=list)
+    # Recovery assessment fields
+    recovery_decision: RecoveryDecision = RecoveryDecision.UNCERTAIN_OUTCOME
+    side_effects_uncertain: bool = False
+    completed_steps_persisted: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +132,15 @@ class TaskStep:
             "error": self.error,
             "retry_count": self.retry_count,
             "timeout_s": self.timeout_s,
+            "expected_outcome": self.expected_outcome,
+            "review_preview": self.review_preview,
+            "dependencies": list(self.dependencies),
+            "risk": self.risk,
+            "approval_required": self.approval_required,
+            "permission_approval_ids": list(self.permission_approval_ids),
+            "recovery_decision": self.recovery_decision.value,
+            "side_effects_uncertain": self.side_effects_uncertain,
+            "completed_steps_persisted": self.completed_steps_persisted,
         }
 
     @classmethod
@@ -128,6 +165,17 @@ class TaskStep:
             error=data.get("error"),
             retry_count=data.get("retry_count", 0),
             timeout_s=data.get("timeout_s", 30.0),
+            expected_outcome=str(data.get("expected_outcome", "")),
+            review_preview=str(data.get("review_preview", "")),
+            dependencies=list(data.get("dependencies", [])),
+            risk=str(data.get("risk", "low")),
+            approval_required=bool(data.get("approval_required", False)),
+            permission_approval_ids=list(data.get("permission_approval_ids", [])),
+            recovery_decision=RecoveryDecision(
+                data.get("recovery_decision", RecoveryDecision.UNCERTAIN_OUTCOME.value)
+            ),
+            side_effects_uncertain=bool(data.get("side_effects_uncertain", False)),
+            completed_steps_persisted=bool(data.get("completed_steps_persisted", False)),
         )
 
 
@@ -147,6 +195,15 @@ class Task:
     failure_code: str | None = None
     request_id: str | None = None
     recovery_safe: bool = True
+    request: str = ""
+    cancellation_status: CancellationStatus = CancellationStatus.NONE
+    plan_hash: str = ""
+    approved_plan_hash: str = ""
+    approval_status: str = "not_requested"
+    # Recovery assessment fields
+    recovery_decision: RecoveryDecision = RecoveryDecision.UNCERTAIN_OUTCOME
+    last_recovery_at: str | None = None
+    recovery_reason: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +221,14 @@ class Task:
             "failure_code": self.failure_code,
             "request_id": self.request_id,
             "recovery_safe": self.recovery_safe,
+            "request": self.request,
+            "cancellation_status": self.cancellation_status.value,
+            "plan_hash": self.plan_hash,
+            "approved_plan_hash": self.approved_plan_hash,
+            "approval_status": self.approval_status,
+            "recovery_decision": self.recovery_decision.value,
+            "last_recovery_at": self.last_recovery_at,
+            "recovery_reason": self.recovery_reason,
         }
 
     @classmethod
@@ -183,4 +248,16 @@ class Task:
             failure_code=data.get("failure_code"),
             request_id=data.get("request_id"),
             recovery_safe=data.get("recovery_safe", True),
+            request=data.get("request", ""),
+            cancellation_status=CancellationStatus(
+                data.get("cancellation_status", CancellationStatus.NONE.value)
+            ),
+            plan_hash=str(data.get("plan_hash", "")),
+            approved_plan_hash=str(data.get("approved_plan_hash", "")),
+            approval_status=str(data.get("approval_status", "not_requested")),
+            recovery_decision=RecoveryDecision(
+                data.get("recovery_decision", RecoveryDecision.UNCERTAIN_OUTCOME.value)
+            ),
+            last_recovery_at=data.get("last_recovery_at"),
+            recovery_reason=data.get("recovery_reason", ""),
         )

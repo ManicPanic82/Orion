@@ -5,8 +5,15 @@ from __future__ import annotations
 from orion.tasks.models import TaskState, TaskStepState
 
 _TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
-    TaskState.CREATED: frozenset({TaskState.PLANNED, TaskState.CANCELLED}),
-    TaskState.PLANNED: frozenset({TaskState.RUNNING, TaskState.CANCELLED}),
+    TaskState.CREATED: frozenset(
+        {TaskState.PLANNED, TaskState.AWAITING_APPROVAL, TaskState.FAILED, TaskState.CANCELLED}
+    ),
+    TaskState.AWAITING_APPROVAL: frozenset(
+        {TaskState.PLANNED, TaskState.REJECTED, TaskState.CANCELLED, TaskState.FAILED}
+    ),
+    TaskState.PLANNED: frozenset(
+        {TaskState.AWAITING_APPROVAL, TaskState.RUNNING, TaskState.CANCELLED}
+    ),
     TaskState.RUNNING: frozenset(
         {
             TaskState.PAUSED,
@@ -21,6 +28,7 @@ _TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.FAILED: frozenset(),
     TaskState.CANCELLED: frozenset(),
     TaskState.PARTIAL: frozenset(),
+    TaskState.REJECTED: frozenset(),
 }
 
 _STEP_TRANSITIONS: dict[TaskStepState, frozenset[TaskStepState]] = {

@@ -59,7 +59,14 @@ _AUTO_TRIGGER_TYPES = frozenset({TriggerType.DAILY, TriggerType.SCHEDULED})
 
 
 def _as_utc(value: datetime) -> datetime:
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    """Normalise a datetime to UTC.
+
+    - If the value is naive, treat it as UTC.
+    - If the value is timezone-aware, convert it to UTC.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 class Scheduler:
@@ -73,11 +80,13 @@ class Scheduler:
         events: Any = None,
         notifier: Callable[[TriggerEvaluation], None] | None = None,
         clock: Callable[[], datetime] | None = None,
+        tray_controller: Any = None,
     ) -> None:
         self._manager = workflow_manager
         self._config = config or SchedulerConfig()
         self._events = events
         self._notifier = notifier
+        self._tray_controller = tray_controller
         self._clock = clock or (lambda: datetime.now(UTC))
         self._history: deque[SchedulerTick] = deque(maxlen=self._config.history_limit)
         self._ticks = 0
@@ -140,10 +149,11 @@ class Scheduler:
         thread = self._thread
         if thread is not None:
             thread.join(timeout)
-            if thread.is_alive():
+            if not thread.is_alive():
+                with self._lock:
+                    self._thread = None
+            else:
                 log.warning("scheduler thread did not stop within %.1fs", timeout)
-        with self._lock:
-            self._thread = None
 
     def wake(self) -> None:
         """Ask the ticker to run a pass now instead of waiting for the interval."""
@@ -164,10 +174,11 @@ class Scheduler:
         """Evaluate every trigger exactly once and return the tick record."""
         current = _as_utc(now or self._clock())
         started_at = current.isoformat()
+        finished_at = started_at  # will be updated after evaluations
         if not self.is_available:
             tick = SchedulerTick(
                 started_at=started_at,
-                finished_at=started_at,
+                finished_at=finished_at,
                 error="workflow manager unavailable",
             )
             self._record_tick(tick)
@@ -186,9 +197,10 @@ class Scheduler:
             fires += 1
             evaluations.append(self._fire(trigger, current))
 
+        finished_at = _as_utc(self._clock()).isoformat()
         tick = SchedulerTick(
             started_at=started_at,
-            finished_at=started_at,
+            finished_at=finished_at,
             evaluations=tuple(evaluations),
         )
         self._record_tick(tick)
@@ -332,17 +344,39 @@ class Scheduler:
 
     def _deliver(self, evaluation: TriggerEvaluation, current: datetime) -> NotificationDelivery:
         notifier = self._notifier
-        if notifier is None:
-            return NotificationDelivery.UNAVAILABLE
         quiet = self._config.quiet_hours
         if quiet is not None and evaluation.priority != "critical" and quiet.contains(current):
             return NotificationDelivery.DEFERRED
+
+        # The tray controller accepts a queued request, but cannot confirm that
+        # Windows displayed it. Keep that distinction in the reported status.
+        if self._tray_controller is not None:
+            try:
+                # QObject.notify() emits notification_requested; the TrayController
+                # connects this signal to _show_notification on the GUI thread.
+                delivered = self._tray_controller.notify(
+                    evaluation.name,
+                    evaluation.detail or "",
+                    critical=(evaluation.priority == "critical"),
+                )
+                if delivered:
+                    return NotificationDelivery.REQUESTED
+                return NotificationDelivery.UNAVAILABLE
+            except Exception:
+                log.warning(
+                    "scheduler tray notification failed for trigger %s", evaluation.trigger_id
+                )
+                return NotificationDelivery.FAILED
+
+        # Fall back to the user-provided notifier.
+        if notifier is None:
+            return NotificationDelivery.UNAVAILABLE
         try:
             notifier(evaluation)
         except Exception:
             log.warning("scheduler notifier failed for trigger %s", evaluation.trigger_id)
             return NotificationDelivery.FAILED
-        return NotificationDelivery.DELIVERED
+        return NotificationDelivery.REQUESTED
 
     def _publish(self, event_type: str, payload: dict[str, object]) -> None:
         if self._events is None:

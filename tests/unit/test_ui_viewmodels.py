@@ -31,22 +31,17 @@ def test_agent_activity_vm_returns_real_tasks(tmp_path: Path) -> None:
     assert snapshot.is_mock is True
 
 
-def test_resident_ai_vm_submits_and_logs() -> None:
+def test_resident_ai_vm_creates_task_through_core() -> None:
     provider = _provider()
     console = ConsoleViewModel()
     vm = ResidentAIViewModel(provider, console)
 
     assert vm.can_send("echo hello") is True
     assert vm.can_send("   ") is False
-    result = vm.send("echo hello", str(uuid.uuid4()))
+    result = vm.create_task("echo hello", str(uuid.uuid4()))
     assert result.accepted is True
     assert result.simulated is True
-    messages = vm.messages()
-    assert [role for role, _ in messages] == ["user", "agent"]
-    assert messages[0][1] == "echo hello"
-    assert len(messages[1][1]) > 0
-
-    rejected = vm.send("", str(uuid.uuid4()))
+    rejected = vm.create_task("", str(uuid.uuid4()))
     assert rejected.accepted is False
 
 

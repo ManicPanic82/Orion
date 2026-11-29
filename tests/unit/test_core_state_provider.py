@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from orion.core.service import OrionCore
@@ -22,7 +23,7 @@ def test_core_state_provider_labels_mock_pipeline(tmp_path: Path) -> None:
     assert "mock" in snapshot.agent.detail.lower()
 
 
-def test_core_state_provider_submit_command_runs_the_agent(tmp_path: Path) -> None:
+def test_core_state_provider_submission_requires_explicit_plan_approval(tmp_path: Path) -> None:
     provider = CoreStateProvider(
         core=OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
     )
@@ -39,9 +40,22 @@ def test_core_state_provider_submit_command_runs_the_agent(tmp_path: Path) -> No
         assert result.request_id == "req-1"
 
         snapshot = provider.snapshot()
+        deadline = time.monotonic() + 3
+        while snapshot.tasks and snapshot.tasks[0].state.value not in {"awaiting_approval", "failed"}:
+            assert time.monotonic() < deadline, "task did not finish"
+            time.sleep(0.01)
+            snapshot = provider.snapshot()
         assert len(snapshot.tasks) == 1
         assert snapshot.tasks[0].task_id
-        assert snapshot.tasks[0].state.value == "completed"
+        assert snapshot.tasks[0].state.value == "awaiting_approval"
+        assert snapshot.tasks[0].plan_hash
+        assert snapshot.tasks[0].approval_status == "pending"
+        provider.approve_task(snapshot.tasks[0].task_id, snapshot.tasks[0].plan_hash)
+        deadline = time.monotonic() + 3
+        while provider.snapshot().tasks[0].state.value not in {"completed", "failed"}:
+            assert time.monotonic() < deadline, "approved task did not finish"
+            time.sleep(0.01)
+        assert provider.snapshot().tasks[0].state.value == "completed"
     finally:
         provider.stop()
 

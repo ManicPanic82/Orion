@@ -8,6 +8,7 @@ a UI rewrite.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from orion.state.models import AppSnapshot, CommandResult
@@ -35,3 +36,25 @@ class StateProvider(Protocol):
         performed that they did not perform.
         """
         ...
+
+    def cancel_task(self, task_id: str) -> object:
+        """Request cancellation and return the latest authoritative task state."""
+        ...
+
+    def approve_task(self, task_id: str, plan_hash: str) -> object: ...
+
+    def reject_task(self, task_id: str) -> object: ...
+
+    def resident_ai_status(self) -> dict[str, object]: ...
+
+    def conversations(self) -> object: ...
+
+    def create_conversation(self, title: str = "New conversation") -> object: ...
+
+    def conversation(self, conversation_id: str) -> dict[str, object]: ...
+
+    def stream_conversation_message(
+        self, conversation_id: str, text: str, on_delta: Callable[[str], None]
+    ) -> dict[str, object]: ...
+
+    def cancel_conversation(self, conversation_id: str) -> bool: ...

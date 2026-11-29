@@ -514,6 +514,49 @@ class PermissionGateway:
         with self._lock:
             return copy.deepcopy(self._audit)
 
+    def record_execution_event(
+        self,
+        *,
+        capability_id: str,
+        action: str,
+        resource: str,
+        task_id: str,
+        step_id: str,
+        args: dict[str, Any],
+        outcome: str,
+        error_code: str = "",
+    ) -> AuditRecord:
+        """Persist a capability lifecycle event without storing its payload."""
+        canonical = canonicalize_resource(resource)
+        try:
+            encoded = json.dumps(args, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            encoded = "<unserializable>"
+        record = AuditRecord(
+            actor="capability_executor",
+            capability_id=capability_id,
+            action=action,
+            resource=canonical,
+            mode=self._mode.value,
+            decision="execution_event",
+            rationale_code=outcome,
+            task_id=task_id,
+            step_id=step_id,
+            outcome=outcome,
+            redacted_payload={
+                "args_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+                "error_code": error_code[:80],
+            },
+        )
+        with self._lock:
+            self._audit.append(record)
+            if self._store is not None:
+                try:
+                    self._store.append_audit(record)
+                except Exception:
+                    self._on_persistence_failure("execution audit append")
+        return copy.deepcopy(record)
+
     def _audit_decision(
         self,
         capability_id: str,

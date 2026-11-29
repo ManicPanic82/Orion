@@ -26,6 +26,7 @@ def test_task_episode_traceable() -> None:
         task_manager=TaskManager(repository=InMemoryTaskRepository()),
     )
     task = agent.submit_and_create_task("echo hello")
+    agent.approve_plan(task.task_id, task.plan_hash)
     agent.run_task(task.task_id)
     recorder = ExperienceRecorder()
     exp = recorder.capture_from_task(agent.task_manager.get_task(task.task_id))

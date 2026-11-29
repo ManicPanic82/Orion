@@ -121,7 +121,9 @@ def test_console_renders_seeded_events(window: MainWindow) -> None:
     assert "INFO" in text
 
 
-def test_composer_submission_creates_a_labelled_simulated_task(window: MainWindow) -> None:
+def test_composer_submission_creates_a_labelled_simulated_task(
+    qtbot, window: MainWindow
+) -> None:
     page = window.page("command_centre")
     assert isinstance(page, CommandCentrePage)
 
@@ -130,6 +132,7 @@ def test_composer_submission_creates_a_labelled_simulated_task(window: MainWindo
 
     page.submit_button().click()
 
+    qtbot.waitUntil(lambda: page.composer().toPlainText() == "")
     assert page.composer().toPlainText() == ""
     assert "sim-0001" in page.result_text()
     assert "sim-0001" in window.console_panel.output_text()

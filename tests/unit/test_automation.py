@@ -167,18 +167,20 @@ def test_powershell_allowed_executable_enforced() -> None:
             raise AssertionError("executable should be rejected")
 
 
-def test_powershell_encoded() -> None:
+def test_powershell_always_prohibited() -> None:
+    # Milestone 7: Orion never launches a PowerShell command interpreter, even
+    # when the configured allowlist happens to name one.
     with tempfile.TemporaryDirectory() as td:
         executor = _executor_for(td)
         try:
-            result = executor.run_powershell("Write-Output 'ps-ok'")
+            executor.run_powershell("Write-Output 'ps-ok'")
         except ValueError as exc:
-            assert "not allowlisted or could not be resolved" in str(exc)
+            assert "shell execution is prohibited" in str(exc)
         else:
-            assert result is not None
+            raise AssertionError("powershell must never be executed")
 
 
-def test_powershell_supplied_request_script_wins() -> None:
+def test_powershell_supplied_request_cannot_bypass_prohibition() -> None:
     with tempfile.TemporaryDirectory() as td:
         executor = _executor_for(td)
         supplied = ExecutionRequest(
@@ -187,13 +189,11 @@ def test_powershell_supplied_request_script_wins() -> None:
             idempotency=IdempotencyClass.IDEMPOTENT,
         )
         try:
-            result = executor.run_powershell("Write-Output 'ps-ok-real'", request=supplied)
+            executor.run_powershell("Write-Output 'ps-ok-real'", request=supplied)
         except ValueError as exc:
-            assert "not allowlisted or could not be resolved" in str(exc)
+            assert "shell execution is prohibited" in str(exc)
         else:
-            if result.error is None and result.exit_code == 0:
-                assert "ps-ok-real" in result.stdout
-                assert "ignored-by-test" not in result.stdout
+            raise AssertionError("powershell must never be executed")
 
 
 def test_dry_run() -> None:

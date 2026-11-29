@@ -57,7 +57,7 @@ All files live in the resolved application data directory (override with
 | File | Purpose | Default | Owner / validation |
 |---|---|---|---|
 | `settings.json` | UI preferences, active page, Core connection hints | schema 1; embedded Core; MOCK badges visible | `orion.config.store.SettingsStore`; atomic write, quarantine on corruption, refuse newer schema |
-| `providers.json` | **Opt-in** provider descriptors and automation scope | schema 1; `MOCK`; no roots/allowlist | `orion.config.providers.ProviderConfigurationStore`; strict keys, absolute paths, shell rejection, atomic write |
+| `providers.json` | Provider descriptors, automation scope and filesystem workspace roots | schema 3; `MOCK`; no extra roots/allowlist | `orion.config.providers.ProviderConfigurationStore`; strict keys, loopback model endpoints, absolute paths, shell rejection, atomic write |
 | `core.token` | Core loopback bearer token | created on first standalone Core start | `orion.core.tokens`; DPAPI on Windows with explicit plaintext fallback; mode/reason stored in file; legacy plaintext readable |
 | `core.port` | Bound loopback port for remote Workstation | created by standalone Core | `orion.core.__main__`; removed on clean shutdown |
 | `core.lock` | Exclusive single-Core marker | created by standalone Core | `CoreInstanceLock`; a second Core exits before touching handshake files |
@@ -66,16 +66,24 @@ All files live in the resolved application data directory (override with
 
 ### 8.1 Provider selection is not provider activation
 
-`providers.json` records **descriptors only** — labels, backend names and
-absolute paths. It cannot carry a callable, a transport, a token or a
-credential. Actual implementations are injected programmatically through
-`build_default_services(...)` (`model_host`, `voice_stt`, `voice_tts`,
-`delegation_provider`, `gaming_session`, `automation_config`).
+`providers.json` records **descriptors only** — labels, backend names, absolute
+paths, loopback model endpoints, model identifiers and optional credential
+environment-variable names. It cannot carry a callable, a transport, a token
+or a credential. Actual implementations are injected programmatically through
+`build_default_services(...)`; Ollama and LM Studio local model hosts are the
+only built-in exception. Other provider implementations require injection.
 Selecting `provider_mode="external"` without the matching injection raises
 `ProviderConfigurationError`; no mock is substituted and no provider is
 reported as connected. See ADR-012.
 
-### 8.2 Automation scope
+### 8.2 Resident AI local model
+
+Resident AI defaults to the labelled mock. See the [local model setup](#resident-ai-local-model-setup)
+below for opt-in Ollama and LM Studio configuration. The endpoint is restricted
+to loopback HTTP so private conversation prompts do not silently leave the
+machine. Keys are read from environment variables and never written to config.
+
+### 8.3 Automation scope
 
 `providers.json` → `automation.approved_roots` and
 `automation.allowed_executables` must be existing absolute paths; executables
@@ -84,22 +92,98 @@ must live inside a root, and unrestricted shells (`cmd`, `powershell`, `pwsh`,
 and no command can run. These checks precede, but never replace, per-action
 `PermissionGateway` decisions.
 
-### 8.3 Token storage honesty
+### 8.4 Workspace filesystem capabilities
+
+Filesystem capabilities are limited to the dedicated `<data-dir>/workspace`
+directory when `filesystem.allowed_roots` is absent or empty. Core creates
+this directory if needed. Read operations list one directory, inspect metadata,
+read a supported text file, and search supported text files. Reviewed write
+operations create a supported text file without overwriting, replace an existing
+text file after an exact content preview and digest check, and create one
+directory beneath an existing parent. No operation renames, deletes, executes
+or recursively creates files.
+
+All writes require both a reviewed plan and a short-lived exact `files.write`
+Permission Gateway approval. New text content is limited to 64 KiB of UTF-8
+bytes; supported text files are allowlisted, binary/NUL content is rejected,
+and modification inputs are size-bounded. The review plan binds the target
+digest observed during preview; execution refuses a target whose bytes changed
+after review. Successful replacement retains the previous content in a sibling
+`.orion-recovery-*.txt` file and returns its workspace-relative path in the task
+result.
+
+To add access elsewhere, edit `providers.json` and add existing absolute
+directory paths under the `filesystem` object:
+
+```json
+{
+  "filesystem": {
+    "allowed_roots": [
+      "D:\\OrionProjects"
+    ]
+  }
+}
+```
+
+Only the listed directories become roots. Invalid or missing configured roots
+make Core startup fail safely; Orion does not create or widen additional roots.
+Paths outside those roots, parent traversal, symlinks and junctions are rejected.
+Reads, search and writes are bounded; sensitive-name patterns and common
+credential formats are excluded or redacted. Permission Gateway approvals
+remain required for each reviewed task step. Task results contain requested
+bounded text or structured write outcomes; learning experience records keep
+only redacted results and hashes of relevant inputs.
+
+### 8.5 Token storage honesty
 
 `save_token()` returns the actual mode (`dpapi` or `plaintext`) and writes the
 reason into the file. Windows DPAPI is user-scoped; same-user processes can
 read it, elevated or other-user processes are a documented residual risk.
 No token value is logged or included in an error. See ADR-013.
 
-### 8.4 Event history
+### 8.6 Event history
 
 The in-memory `/events` buffer remains bounded and reports gaps; `events.db`
 is a durable notification/export archive, **not** a second source of truth.
 A reconnecting client reloads `/snapshot`. See ADR-014.
 
-### 8.5 Precedence in practice
+### 8.7 Precedence in practice
 
 Compiled safe defaults → validated `providers.json`/`settings.json` →
 explicit per-process keyword injections. Security-sensitive values cannot be
 widened by environment variables or by model-generated configuration.
 `ORION_DATA_DIR` only relocates the files; it does not authorise a provider.
+# Resident AI local model setup
+
+Resident AI defaults to the clearly labelled mock unless a local model host is
+explicitly configured. It reuses Orion's model host and accepts Ollama or LM
+Studio through their OpenAI-compatible local API.
+
+Edit `%APPDATA%\Orion\providers.json` (or the path returned by Orion's
+`app_data_dir()`) with a descriptor such as:
+
+```json
+{
+  "schema_version": 2,
+  "provider_mode": "external",
+  "model_host": {
+    "label": "Ollama",
+    "backend": "ollama",
+    "endpoint": "http://127.0.0.1:11434/v1",
+    "model": "your-model-id",
+    "api_key_env": ""
+  }
+}
+```
+
+For LM Studio, set `backend` to `lm_studio` and use
+`http://127.0.0.1:1234/v1`. If authentication is enabled, put only the
+environment variable name in `api_key_env`; keep its value out of this file.
+The endpoint must be loopback HTTP. Orion checks `/v1/models` and verifies the
+selected ID when Core starts. Restart Orion after changing the file. An
+unreachable endpoint or missing model leaves Core available and Resident AI
+shows the connection error.
+
+The configuration enables the local model host for the existing model-backed
+planner as well as chat. Generated chat text cannot execute tools directly;
+use the explicit task-creation control and existing permission approvals.

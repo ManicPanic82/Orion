@@ -7,15 +7,20 @@ permission gateway, model manager, experience recorder, and learning manager.
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from orion.agent.planner import MockPlanner
+from orion.config.providers import ProviderConfigurationStore
 from orion.core.api import SCHEMA_VERSION, OrionApiServer
 from orion.core.event_archive import EventArchive
 from orion.core.events import EventStream, OrionEvent
 from orion.core.health import HealthCheck, HealthMonitor, HealthSnapshot, HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.services import CoreServices, build_default_services, register_mock_model_profile
+from orion.tasks.manager import TaskOperationError
 from orion.tasks.models import Task
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -77,7 +82,11 @@ class OrionCore:
         self._health_monitor.register("process", self._process_check)
         self._event_archive = event_archive
         self._events = EventStream(archive=event_archive)
-        self._services = services if services is not None else build_default_services()
+        self._services = (
+            services
+            if services is not None
+            else build_default_services(provider_config=ProviderConfigurationStore().load())
+        )
         scheduler = getattr(self._services, "scheduler", None)
         if scheduler is not None:
             # Scheduler events belong to the Core stream, not a private one.
@@ -90,6 +99,8 @@ class OrionCore:
             api_listening=False,
             version=version,
         )
+        self._task_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orion-task")
+        self._task_workers_lock = threading.Lock()
 
     @property
     def services(self) -> CoreServices:
@@ -214,6 +225,9 @@ class OrionCore:
         # receive a validated real profile from its own configuration.
         if services.model_manager.is_mock:
             register_mock_model_profile(services.model_manager)
+        elif services.configured_model_profile is not None and not services.model_manager.is_ready:
+            with suppress(Exception):
+                services.model_manager.load_profile(services.configured_model_profile)
         self._health_monitor.register("model", services.model_manager.host.health_check)
         scheduler = getattr(services, "scheduler", None)
         if scheduler is not None:
@@ -363,11 +377,24 @@ class OrionCore:
     # -- objectives ---------------------------------------------------------
 
     def submit_objective(self, request: str, *, request_id: str | None = None) -> Task:
-        """Submit an objective through the resident agent (creates a durable task)."""
-        task = self._services.agent.submit_and_create_task(request, request_id=request_id)
+        """Persist an objective immediately, then queue proposal generation."""
+        task = self._services.agent.accept_objective(request, request_id=request_id)
+        try:
+            task = self.start_task(task.task_id)
+        except TaskOperationError:
+            task = self._services.task_manager.get_task(task.task_id)
         self._publish(
             "objective.submitted",
             {"task_id": task.task_id, "objective_id": task.objective_id, "request": request},
+        )
+        return task
+
+    def accept_objective(self, request: str, *, request_id: str | None = None) -> Task:
+        """Persist a new objective without planning or executing it inline."""
+        task = self._services.agent.accept_objective(request, request_id=request_id)
+        self._publish(
+            "objective.submitted",
+            {"task_id": task.task_id, "objective_id": task.objective_id},
         )
         return task
 
@@ -383,9 +410,96 @@ class OrionCore:
         """Execute a task through the resident agent."""
         return self._services.agent.run_task(task_id)
 
+    def start_task(self, task_id: str) -> Task:
+        """Queue proposal generation or execution on a Core worker."""
+        with self._task_workers_lock:
+            task = self._services.task_manager.get_task(task_id)
+            if task.state.value == "created":
+                self._services.task_manager.begin_proposal(task_id)
+                worker = self._services.agent.propose_claimed_task
+            else:
+                self._services.agent.claim_task(task_id)
+                worker = self._services.agent.run_claimed_task
+            try:
+                self._task_workers.submit(worker, task_id)
+            except Exception:
+                # No worker accepted the claim, so it is safe to request and
+                # confirm cancellation before any capability can start.
+                self._services.agent.cancel_task(task_id)
+                self._services.task_manager.finish_cancellation(task_id)
+                raise
+        return self._services.task_manager.get_task(task_id)
+
+    def approve_task(self, task_id: str, plan_hash: str) -> Task:
+        """Approve the exact displayed plan and queue it for execution."""
+        task = self._services.agent.approve_plan(task_id, plan_hash)
+        return self.start_task(task.task_id)
+
+    def reject_task(self, task_id: str) -> Task:
+        return self._services.agent.reject_plan(task_id)
+
     def cancel_task(self, task_id: str) -> Task:
         """Cancel a task through the resident agent."""
         return self._services.agent.cancel_task(task_id)
+
+    def conversation_list_payload(self) -> list[dict[str, str]]:
+        return [
+            {
+                "conversation_id": item.conversation_id,
+                "title": item.title,
+                "created_at": item.created_at,
+                "updated_at": item.updated_at,
+            }
+            for item in self._services.conversation_manager.list()
+        ]
+
+    def create_conversation(self, title: str = "New conversation") -> dict[str, str]:
+        item = self._services.conversation_manager.create(title)
+        return {
+            "conversation_id": item.conversation_id,
+            "title": item.title,
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+        }
+
+    def conversation_payload(self, conversation_id: str) -> dict[str, Any]:
+        item, messages = self._services.conversation_manager.get(conversation_id)
+        return {
+            "conversation": {
+                "conversation_id": item.conversation_id,
+                "title": item.title,
+                "created_at": item.created_at,
+                "updated_at": item.updated_at,
+            },
+            "messages": [
+                {
+                    "message_id": message.message_id,
+                    "role": message.role,
+                    "content": message.content,
+                    "created_at": message.created_at,
+                    "status": message.status,
+                }
+                for message in messages
+            ],
+        }
+
+    def stream_conversation_message(
+        self, conversation_id: str, text: str, on_delta
+    ) -> dict[str, str]:
+        message = self._services.conversation_manager.respond(
+            conversation_id, text, on_delta=on_delta
+        )
+        return {
+            "message_id": message.message_id,
+            "conversation_id": message.conversation_id,
+            "status": message.status,
+        }
+
+    def cancel_conversation(self, conversation_id: str) -> bool:
+        return self._services.conversation_manager.cancel(conversation_id)
+
+    def resident_ai_status(self) -> dict[str, object]:
+        return self._services.conversation_manager.model_status()
 
     def task_payload(self, task: Task) -> dict[str, Any]:
         """Serialize a task for API transport."""
@@ -398,6 +512,16 @@ class OrionCore:
             "finished_at": task.finished_at,
             "result_summary": task.result_summary,
             "failure_code": task.failure_code,
+            "cancellation_status": task.cancellation_status.value,
+            "recovery_safe": task.recovery_safe,
+            "request": task.request,
+            "plan_hash": task.plan_hash,
+            "approved_plan_hash": task.approved_plan_hash,
+            "approval_status": task.approval_status,
+            "progress": {
+                "completed": sum(1 for step in task.steps if step.state.value == "completed"),
+                "total": len(task.steps),
+            },
             "steps": [
                 {
                     "step_id": s.step_id,
@@ -405,6 +529,13 @@ class OrionCore:
                     "state": s.state.value,
                     "outcome": s.outcome,
                     "error": s.error,
+                    "output": s.output,
+                    "input": s.input,
+                    "review_preview": s.review_preview,
+                    "expected_outcome": s.expected_outcome,
+                    "dependencies": s.dependencies,
+                    "risk": s.risk,
+                    "approval_required": s.approval_required,
                 }
                 for s in task.steps
             ],

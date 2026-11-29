@@ -7,6 +7,7 @@ gateway -> durable task/experience records, plus durability across restart.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -68,9 +69,20 @@ def test_core_services_health_and_objective_flow(tmp_path: Path) -> None:
             {"request": "echo hello", "request_id": "e2e-objective"},
         )
         assert status == 200
-        assert payload["state"] in {"created", "planned", "running", "completed"}
+        assert payload["state"] in {"created", "awaiting_approval"}
         task = services.task_manager.get_task(payload["task_id"])
-        finished = core.run_task(task.task_id)
+        deadline = time.monotonic() + 3
+        while task.state.value != "awaiting_approval":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            task = services.task_manager.get_task(payload["task_id"])
+        core.approve_task(task.task_id, task.plan_hash)
+        deadline = time.monotonic() + 3
+        while task.state.value not in {"completed", "failed"}:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            task = services.task_manager.get_task(payload["task_id"])
+        finished = task
         assert finished.state.value == "completed"
         assert any(step.outcome == "success" for step in finished.steps)
 

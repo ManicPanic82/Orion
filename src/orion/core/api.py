@@ -65,12 +65,24 @@ ALLOWED_PATHS: frozenset[str] = frozenset(
         "/objectives/{id}/tasks",
         "/objectives/{id}/run",
         "/objectives/{id}/cancel",
+        "/objectives/{id}/approve",
+        "/objectives/{id}/reject",
+        "/conversations",
+        "/conversations/{id}",
+        "/conversations/{id}/messages",
+        "/conversations/{id}/cancel",
+        "/resident-ai/status",
     }
 )
 
 _OBJECTIVE_TASKS_RE = re.compile(r"/objectives/([^/]+)/tasks")
 _OBJECTIVE_RUN_RE = re.compile(r"/objectives/([^/]+)/run")
 _OBJECTIVE_CANCEL_RE = re.compile(r"/objectives/([^/]+)/cancel")
+_OBJECTIVE_APPROVE_RE = re.compile(r"/objectives/([^/]+)/approve")
+_OBJECTIVE_REJECT_RE = re.compile(r"/objectives/([^/]+)/reject")
+_CONVERSATION_RE = re.compile(r"/conversations/([^/]+)")
+_CONVERSATION_MESSAGES_RE = re.compile(r"/conversations/([^/]+)/messages")
+_CONVERSATION_CANCEL_RE = re.compile(r"/conversations/([^/]+)/cancel")
 
 
 class ApiError(Exception):
@@ -105,6 +117,7 @@ class OrionApiServer(ThreadingHTTPServer):
         self._health: dict[str, Any] = {"status": "unknown", "checks": []}
         self._thread: threading.Thread | None = None
         self._listening = False
+        self._serving = threading.Event()
         self._idempotency: OrderedDict[str, _IdempotencyEntry] = OrderedDict()
         self._idempotency_lock = threading.Lock()
 
@@ -134,11 +147,18 @@ class OrionApiServer(ThreadingHTTPServer):
 
     def start(self) -> None:
         """Serve requests in a background thread until :meth:`stop`."""
+        self._serving.clear()
         self._listening = True
         self._thread = threading.Thread(
             target=self.serve_forever, name="orion-core-api", daemon=True
         )
         self._thread.start()
+        if not self._serving.wait(timeout=2.0):
+            raise RuntimeError("Core API server did not enter its serve loop")
+
+    def service_actions(self) -> None:
+        """Signal startup after serve_forever has registered its socket."""
+        self._serving.set()
 
     def stop(self) -> None:
         """Stop serving, drain in-flight requests and release the socket.
@@ -200,6 +220,24 @@ class _HealthHandler(BaseHTTPRequestHandler):
                 after, limit = self._event_query()
                 self._send_json(200, core.events_page(after=after, limit=limit))
                 return
+            if path == "/resident-ai/status":
+                core = self._require_core()
+                self._send_json(200, core.resident_ai_status())
+                return
+            if path == "/conversations":
+                core = self._require_core()
+                self._send_json(200, {"conversations": core.conversation_list_payload()})
+                return
+            match = _CONVERSATION_RE.fullmatch(path)
+            if match is not None:
+                core = self._require_core()
+                conversation_id = self._identifier(match.group(1))
+                try:
+                    payload = core.conversation_payload(conversation_id)
+                except KeyError as error:
+                    raise ApiError(404, "conversation_not_found") from error
+                self._send_json(200, payload)
+                return
             match = _OBJECTIVE_TASKS_RE.fullmatch(path)
             if match is None:
                 raise ApiError(404, "not_found")
@@ -212,8 +250,13 @@ class _HealthHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         allowed = (
             path == OBJECTIVES_PATH
+            or path == "/conversations"
+            or _CONVERSATION_MESSAGES_RE.fullmatch(path) is not None
+            or _CONVERSATION_CANCEL_RE.fullmatch(path) is not None
             or _OBJECTIVE_RUN_RE.fullmatch(path) is not None
             or _OBJECTIVE_CANCEL_RE.fullmatch(path) is not None
+            or _OBJECTIVE_APPROVE_RE.fullmatch(path) is not None
+            or _OBJECTIVE_REJECT_RE.fullmatch(path) is not None
         )
         if not allowed:
             self._send_json(404, {"error": "not_found"})
@@ -223,12 +266,37 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self._require_size()
             core = self._require_core()
             body = self._read_json_body()
+            if path == "/conversations":
+                title = body.get("title", "New conversation")
+                if not isinstance(title, str) or len(title) > 120:
+                    raise ApiError(400, "invalid_title")
+                self._send_json(201, {"conversation": core.create_conversation(title)})
+                return
+            conversation_match = _CONVERSATION_MESSAGES_RE.fullmatch(path)
+            if conversation_match is not None:
+                self._stream_conversation(core, self._identifier(conversation_match.group(1)), body)
+                return
+            cancel_match = _CONVERSATION_CANCEL_RE.fullmatch(path)
+            if cancel_match is not None:
+                cancelled = core.cancel_conversation(self._identifier(cancel_match.group(1)))
+                self._send_json(200, {"accepted": cancelled})
+                return
             if path == OBJECTIVES_PATH:
                 self._submit_objective(core, body)
                 return
-            match = _OBJECTIVE_RUN_RE.fullmatch(path) or _OBJECTIVE_CANCEL_RE.fullmatch(path)
+            match = (
+                _OBJECTIVE_RUN_RE.fullmatch(path)
+                or _OBJECTIVE_CANCEL_RE.fullmatch(path)
+                or _OBJECTIVE_APPROVE_RE.fullmatch(path)
+                or _OBJECTIVE_REJECT_RE.fullmatch(path)
+            )
             assert match is not None
-            action = "run" if _OBJECTIVE_RUN_RE.fullmatch(path) else "cancel"
+            action = next(
+                name for name, regex in (
+                    ("run", _OBJECTIVE_RUN_RE), ("cancel", _OBJECTIVE_CANCEL_RE),
+                    ("approve", _OBJECTIVE_APPROVE_RE), ("reject", _OBJECTIVE_REJECT_RE),
+                ) if regex.fullmatch(path)
+            )
             self._run_or_cancel(core, body, action, match.group(1))
         except ApiError as error:
             self._send_json(error.status, {"error": error.code, "message": error.message})
@@ -258,7 +326,14 @@ class _HealthHandler(BaseHTTPRequestHandler):
             status, payload = cached
             self._send_json(status, payload)
             return
-        task = core.submit_objective(request, request_id=request_id)
+        task = core.accept_objective(request, request_id=request_id)
+        if task.state.value == "created":
+            from orion.tasks.manager import TaskOperationError
+
+            try:
+                core.start_task(task.task_id)
+            except TaskOperationError:
+                task = core.services.task_manager.get_task(task.task_id)
         payload = core.task_payload(task)
         self.server.remember_result(key, fingerprint, 200, payload)
         self._send_json(200, payload)
@@ -276,10 +351,80 @@ class _HealthHandler(BaseHTTPRequestHandler):
             status, payload = cached
             self._send_json(status, payload)
             return
-        task = core.run_task(task_id) if action == "run" else core.cancel_task(task_id)
+        from orion.tasks.manager import TaskOperationError, TaskPlanChanged
+
+        try:
+            if action == "run":
+                task = core.start_task(task_id)
+            elif action == "cancel":
+                task = core.cancel_task(task_id)
+            elif action == "approve":
+                plan_hash = body.get("plan_hash")
+                if (
+                    not isinstance(plan_hash, str)
+                    or len(plan_hash) != 64
+                    or any(character not in "0123456789abcdef" for character in plan_hash)
+                ):
+                    raise ApiError(400, "invalid_plan_hash")
+                task = core.approve_task(task_id, plan_hash)
+            else:
+                task = core.reject_task(task_id)
+        except TaskOperationError as error:
+            from orion.tasks.manager import (
+                TaskAlreadyRunning,
+                TaskApprovalRequired,
+                TaskIsTerminal,
+                TaskNeedsRecovery,
+            )
+
+            if isinstance(error, TaskAlreadyRunning):
+                raise ApiError(409, "task_already_running") from error
+            if isinstance(error, TaskIsTerminal):
+                raise ApiError(409, "task_terminal") from error
+            if isinstance(error, TaskNeedsRecovery):
+                raise ApiError(409, "task_needs_recovery") from error
+            if isinstance(error, TaskApprovalRequired):
+                raise ApiError(409, "task_approval_required") from error
+            if isinstance(error, TaskPlanChanged):
+                raise ApiError(409, "task_plan_changed") from error
+            raise ApiError(409, "task_operation_conflict") from error
         payload = core.task_payload(task)
         self.server.remember_result(key, fingerprint, 200, payload)
         self._send_json(200, payload)
+
+    def _stream_conversation(
+        self, core: OrionCore, conversation_id: str, body: dict[str, Any]
+    ) -> None:
+        text = body.get("message")
+        if not isinstance(text, str) or not text.strip() or len(text) > 20_000:
+            raise ApiError(400, "invalid_message")
+        try:
+            core.conversation_payload(conversation_id)
+        except KeyError as error:
+            raise ApiError(404, "conversation_not_found") from error
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def write(payload: dict[str, object]) -> None:
+            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+            self.wfile.flush()
+
+        try:
+            result = core.stream_conversation_message(
+                conversation_id,
+                text,
+                on_delta=lambda delta: write({"type": "delta", "text": delta}),
+            )
+            write({"type": "done", **result})
+        except Exception as error:
+            try:
+                write({"type": "error", "message": str(error)[:1000]})
+            except OSError:
+                # A disconnected client no longer has a stream to receive errors.
+                return
 
     # -- validation helpers ------------------------------------------------
 

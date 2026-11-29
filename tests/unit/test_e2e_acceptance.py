@@ -6,6 +6,7 @@ operation, and the learning promotion pipeline.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from orion.capabilities.executor import CapabilityExecutor
@@ -19,12 +20,24 @@ from orion.permissions import PermissionDecision, PermissionGrant
 from orion.tasks.models import TaskStep
 
 
+def _wait_for_plan(core: OrionCore, task_id: str):
+    deadline = time.monotonic() + 3
+    task = core.services.task_manager.get_task(task_id)
+    while task.state.value == "created":
+        assert time.monotonic() < deadline, "task plan was not generated"
+        time.sleep(0.01)
+        task = core.services.task_manager.get_task(task_id)
+    assert task.state.value == "awaiting_approval"
+    return task
+
+
 def test_shutdown_and_recovery_preserves_state(tmp_path: Path) -> None:
     db = tmp_path / "orion.db"
     core = OrionCore(services=build_default_services(db_path=db))
     core.start()
     task = core.submit_objective("echo hello")
-    core.run_task(task.task_id)
+    task = _wait_for_plan(core, task.task_id)
+    core.approve_task(task.task_id, task.plan_hash)
     core.stop()
 
     restarted = OrionCore(services=build_default_services(db_path=db))
@@ -38,6 +51,7 @@ def test_shutdown_and_recovery_preserves_state(tmp_path: Path) -> None:
         first = restarted.submit_objective("echo hello", request_id="req-1")
         second = restarted.submit_objective("echo hello", request_id="req-1")
         assert first.task_id == second.task_id
+        assert second.state.value in {"awaiting_approval", "running", "completed", "failed"}
     finally:
         restarted.stop()
 
@@ -130,7 +144,16 @@ def test_objective_flow_end_to_end(tmp_path: Path) -> None:
     core.start()
     try:
         task = core.submit_objective("echo hello")
-        finished = core.run_task(task.task_id)
+        task = _wait_for_plan(core, task.task_id)
+        core.approve_task(task.task_id, task.plan_hash)
+        import time
+
+        deadline = time.monotonic() + 3
+        finished = services.task_manager.get_task(task.task_id)
+        while finished.state.value not in {"completed", "failed"}:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            finished = services.task_manager.get_task(task.task_id)
         assert finished.state.value == "completed"
         assert len(services.experience_recorder.list_experiences()) >= 1
     finally:

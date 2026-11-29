@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import threading
 from typing import Any
 
@@ -128,13 +129,28 @@ class ExperienceRecorder:
                     outcome = OutcomeClass.INCONCLUSIVE
             actions = []
             for step in getattr(task, "steps", []) or []:
+                capability_id = getattr(step, "capability_id", "")
+                action_input = dict(getattr(step, "input", {}) or {})
+                observed_result = getattr(step, "output", None)
+                if capability_id.startswith("fs."):
+                    # File contents, snippets and search queries belong to
+                    # the user-approved task result, not the learning corpus.
+                    action_input = {
+                        "path": action_input.get("path", ""),
+                        "query_sha256": hashlib.sha256(
+                            str(action_input.get("query", "")).encode("utf-8")
+                        ).hexdigest()
+                        if "query" in action_input
+                        else "",
+                    }
+                    observed_result = {"redacted": True}
                 actions.append(
                     ExperienceAction(
-                        capability_id=getattr(step, "capability_id", ""),
+                        capability_id=capability_id,
                         capability_version=getattr(step, "capability_version", "1"),
-                        input=dict(getattr(step, "input", {}) or {}),
+                        input=action_input,
                         attempted_at=getattr(step, "started_at", None) or "",
-                        observed_result=getattr(step, "output", None),
+                        observed_result=observed_result,
                         verified_outcome=getattr(step, "outcome", ""),
                         permission_decision=getattr(step, "permission_decision", ""),
                     )

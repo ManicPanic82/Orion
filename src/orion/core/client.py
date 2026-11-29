@@ -18,7 +18,8 @@ import hashlib
 import json
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -50,6 +51,7 @@ __all__ = [
     "CoreApiTransportError",
     "CoreApiUnavailableError",
     "CoreApiValidationError",
+    "ConversationRecord",
     "HealthCheckRecord",
     "HealthStatus",
     "Snapshot",
@@ -122,6 +124,13 @@ class TaskStepRecord:
     state: str
     outcome: str | None
     error: str | None
+    output: Any = None
+    input: dict[str, Any] = field(default_factory=dict)
+    review_preview: str = ""
+    expected_outcome: str = ""
+    dependencies: tuple[str, ...] = ()
+    risk: str = "low"
+    approval_required: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +144,24 @@ class TaskRecord:
     result_summary: str | None
     failure_code: str | None
     steps: tuple[TaskStepRecord, ...]
+    cancellation_status: str = "none"
+    recovery_safe: bool = True
+    request: str = ""
+    plan_hash: str = ""
+    approved_plan_hash: str = ""
+    approval_status: str = "not_requested"
+
+    @property
+    def progress(self) -> tuple[int, int]:
+        return sum(step.state == "completed" for step in self.steps), len(self.steps)
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRecord:
+    conversation_id: str
+    title: str
+    created_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +340,25 @@ class CoreApiClient:
             "cancel", task_id, request_id=request_id, idempotency_key=idempotency_key
         )
 
+    def approve_task(
+        self, task_id: str, plan_hash: str, *, request_id: str | None = None
+    ) -> TaskRecord:
+        if (
+            not isinstance(plan_hash, str)
+            or len(plan_hash) != 64
+            or any(character not in "0123456789abcdef" for character in plan_hash)
+        ):
+            raise CoreApiValidationError("plan_hash must be a SHA-256 hex digest")
+        return self._task_action(
+            "approve", task_id, request_id=request_id,
+            idempotency_key=None, plan_hash=plan_hash
+        )
+
+    def reject_task(self, task_id: str, *, request_id: str | None = None) -> TaskRecord:
+        return self._task_action(
+            "reject", task_id, request_id=request_id, idempotency_key=None
+        )
+
     def objective_tasks(self, objective_id: str) -> tuple[TaskRecord, ...]:
         identifier = _identifier(objective_id)
         payload = self._request("GET", f"{OBJECTIVES_PATH}/{quote(identifier, safe='')}/tasks")
@@ -320,6 +366,85 @@ class CoreApiClient:
         if not isinstance(tasks, list):
             raise CoreApiProtocolError("tasks must be a list")
         return tuple(_parse_task(item) for item in _objects(tasks, context="task"))
+
+    def resident_ai_status(self) -> dict[str, Any]:
+        return self._request("GET", "/resident-ai/status")
+
+    def conversations(self) -> tuple[ConversationRecord, ...]:
+        payload = self._request("GET", "/conversations")
+        values = payload.get("conversations")
+        if not isinstance(values, list):
+            raise CoreApiProtocolError("conversations must be a list")
+        return tuple(_parse_conversation(item) for item in _objects(values, context="conversation"))
+
+    def create_conversation(self, title: str = "New conversation") -> ConversationRecord:
+        if not isinstance(title, str) or len(title) > 120:
+            raise CoreApiValidationError("conversation title must be at most 120 characters")
+        payload = self._request("POST", "/conversations", body={"title": title})
+        return _parse_conversation(_as_object(payload, "conversation"))
+
+    def conversation(self, conversation_id: str) -> dict[str, Any]:
+        identifier = _identifier(conversation_id)
+        return self._request("GET", f"/conversations/{quote(identifier, safe='')}")
+
+    def cancel_conversation(self, conversation_id: str) -> bool:
+        identifier = _identifier(conversation_id)
+        payload = self._request(
+            "POST", f"/conversations/{quote(identifier, safe='')}/cancel", body={}
+        )
+        return _as_bool(payload, "accepted")
+
+    def stream_conversation_message(
+        self,
+        conversation_id: str,
+        message: str,
+        *,
+        on_delta: Callable[[str], None],
+    ) -> dict[str, Any]:
+        identifier = _identifier(conversation_id)
+        if not isinstance(message, str) or not message.strip() or len(message) > 20_000:
+            raise CoreApiValidationError("message must contain 1–20000 characters")
+        path = f"/conversations/{quote(identifier, safe='')}/messages"
+        body = json.dumps({"message": message}, ensure_ascii=False).encode("utf-8")
+        request = Request(
+            self._base_url + path,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/x-ndjson",
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+            },
+            method="POST",
+        )
+        if self._closed:
+            raise CoreApiTransportError("client is closed")
+        try:
+            with urlopen(request, timeout=max(self._timeout, 300.0)) as response:
+                for line in response:
+                    if not line.strip():
+                        continue
+                    event = _decode(line)
+                    kind = _as_str(event, "type", context="stream event")
+                    if kind == "delta":
+                        on_delta(_as_str(event, "text", context="stream delta"))
+                    elif kind == "error":
+                        raise CoreApiUnavailableError(
+                            "generation_error", _as_str(event, "message", context="stream error")
+                        )
+                    elif kind == "done":
+                        return event
+                    else:
+                        raise CoreApiProtocolError(f"unknown conversation stream event: {kind}")
+        except HTTPError as error:
+            raise _http_error(error.code, _decode(error.read())) from error
+        except CoreApiError:
+            raise
+        except (URLError, TimeoutError, OSError) as error:
+            raise CoreApiTransportError(
+                f"Core conversation stream failed: {type(error).__name__}"
+            ) from error
+        raise CoreApiProtocolError("conversation stream ended without a completion event")
 
     # -- internals ---------------------------------------------------------
 
@@ -330,11 +455,14 @@ class CoreApiClient:
         *,
         request_id: str | None,
         idempotency_key: str | None,
+        plan_hash: str | None = None,
     ) -> TaskRecord:
         identifier = _identifier(task_id)
         resolved_id = _identifier(request_id or uuid.uuid4().hex)
         key = idempotency_key or f"{action}:{identifier}:{resolved_id}"
         body: dict[str, Any] = {"task_id": identifier, "request_id": resolved_id}
+        if plan_hash is not None:
+            body["plan_hash"] = plan_hash
         if idempotency_key is not None:
             body["idempotency_key"] = _identifier(idempotency_key)
         path = f"{OBJECTIVES_PATH}/{quote(identifier, safe='')}/{action}"
@@ -487,6 +615,12 @@ def _parse_task(payload: dict[str, Any]) -> TaskRecord:
         finished_at=_optional_str(payload, "finished_at", context="task"),
         result_summary=_optional_str(payload, "result_summary", context="task"),
         failure_code=_optional_str(payload, "failure_code", context="task"),
+        request=str(payload.get("request", "")),
+        plan_hash=str(payload.get("plan_hash", "")),
+        approved_plan_hash=str(payload.get("approved_plan_hash", "")),
+        approval_status=str(payload.get("approval_status", "not_requested")),
+        cancellation_status=_as_str(payload, "cancellation_status", context="task"),
+        recovery_safe=_as_bool(payload, "recovery_safe", context="task"),
         steps=tuple(
             TaskStepRecord(
                 step_id=_as_str(step, "step_id", context="task step"),
@@ -494,7 +628,23 @@ def _parse_task(payload: dict[str, Any]) -> TaskRecord:
                 state=_as_str(step, "state", context="task step"),
                 outcome=_optional_str(step, "outcome", context="task step"),
                 error=_optional_str(step, "error", context="task step"),
+                output=step.get("output"),
+                input=step.get("input", {}) if isinstance(step.get("input", {}), dict) else {},
+                review_preview=str(step.get("review_preview", "")),
+                expected_outcome=str(step.get("expected_outcome", "")),
+                dependencies=tuple(str(v) for v in step.get("dependencies", [])),
+                risk=str(step.get("risk", "low")),
+                approval_required=bool(step.get("approval_required", False)),
             )
             for step in _objects(steps, context="task step")
         ),
+    )
+
+
+def _parse_conversation(payload: dict[str, Any]) -> ConversationRecord:
+    return ConversationRecord(
+        conversation_id=_as_str(payload, "conversation_id", context="conversation"),
+        title=_as_str(payload, "title", context="conversation"),
+        created_at=_as_str(payload, "created_at", context="conversation"),
+        updated_at=_as_str(payload, "updated_at", context="conversation"),
     )

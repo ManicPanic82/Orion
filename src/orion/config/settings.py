@@ -419,14 +419,25 @@ def _bool(
     return value
 
 
-def _enum[EnumT: StrEnum](
+def _enum(
     section: Mapping[str, Any],
     section_name: str,
     key: str,
-    enum_type: type[EnumT],
-    default: EnumT,
+    enum_type: type,
+    default,
     problems: list[str],
-) -> EnumT:
+) -> Any:
+    if key not in section:
+        return default
+    value = section[key]
+    try:
+        return enum_type(value)
+    except ValueError:
+        allowed = ", ".join(member.value for member in enum_type)
+        problems.append(
+            f"{section_name}.{key}: {value!r} is not one of [{allowed}]; using {default!r}"
+        )
+        return default
     if key not in section:
         return default
     value = section[key]

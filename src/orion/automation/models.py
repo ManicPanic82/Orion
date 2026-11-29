@@ -58,6 +58,13 @@ class ExecutionResult:
     duration_s: float = 0.0
     error: str | None = None
     redacted: bool = False
+    # True only when the launched process (and its job) has been observed to
+    # exit. A cancellation or timeout is never reported as confirmed unless
+    # termination was actually observed.
+    termination_confirmed: bool = True
+    # True when captured stdout/stderr exceeded the configured cap and was
+    # truncated (the excess is discarded, never accumulated).
+    output_truncated: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -70,6 +77,8 @@ class ExecutionResult:
             "duration_s": self.duration_s,
             "error": self.error,
             "redacted": self.redacted,
+            "termination_confirmed": self.termination_confirmed,
+            "output_truncated": self.output_truncated,
         }
 
 

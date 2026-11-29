@@ -60,7 +60,7 @@ from orion.ui.pages.workflows import WorkflowsPage
 from orion.ui.tray import TrayController
 from orion.ui.viewmodels.agent_activity_vm import AgentActivityViewModel
 from orion.ui.viewmodels.command_centre_vm import CommandCentreViewModel
-from orion.ui.viewmodels.console_vm import ConsoleEntry, ConsoleViewModel
+from orion.ui.viewmodels.console_vm import ConsoleViewModel
 from orion.ui.viewmodels.resident_ai_vm import ResidentAIViewModel
 from orion.ui.widgets.mock_badge import MockBadge
 from orion.ui.widgets.nav_item import NavItem
@@ -105,7 +105,6 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self._build_ui()
-        self._seed_console()
         self._show_page(self._settings.navigation.active_page, persist=False)
 
         self._tray = TrayController(
@@ -224,6 +223,7 @@ class MainWindow(QMainWindow):
             services = getattr(self._provider, "services", None)
         except (AttributeError, RuntimeError):
             services = None
+        remote_mode = getattr(self._provider, "mode", None) == "remote"
 
         def _planned_or(page_id: str) -> QWidget:
             return PlannedPage(destination(page_id), self._stack)
@@ -249,10 +249,28 @@ class MainWindow(QMainWindow):
                     provider=self._provider,
                 )
             elif nav_destination.id == "agent_activity":
-                page = AgentActivityPage(AgentActivityViewModel(self._provider), self._stack)
+                page = (
+                    UnavailablePage(
+                        destination(nav_destination.id),
+                        "This page needs in-process Orion Core services; use Command Centre "
+                        "for remote task status.",
+                        self._stack,
+                    )
+                    if remote_mode
+                    else AgentActivityPage(AgentActivityViewModel(self._provider), self._stack)
+                )
             elif nav_destination.id == "resident_ai":
-                page = ResidentAIChatPage(
-                    ResidentAIViewModel(self._provider, self._console), self._stack
+                page = (
+                    ResidentAIChatPage(
+                        ResidentAIViewModel(self._provider, self._console), self._stack
+                    )
+                    if remote_mode or services is not None
+                    else UnavailablePage(
+                        destination(nav_destination.id),
+                        "This page needs in-process Orion Core services; use Command Centre "
+                        "to submit remote objectives.",
+                        self._stack,
+                    )
                 )
             elif nav_destination.id == "system_monitor":
                 page = (
@@ -317,18 +335,6 @@ class MainWindow(QMainWindow):
             self._stack.addWidget(page)
             self._pages[nav_destination.id] = page
 
-    def _seed_console(self) -> None:
-        snapshot = self._provider.snapshot()
-        self._console.extend(
-            ConsoleEntry(
-                timestamp=event.timestamp,
-                severity=event.severity,
-                source=event.source,
-                message=event.message,
-            )
-            for event in snapshot.events
-        )
-
     # -- navigation -------------------------------------------------------
 
     def _show_page(self, page_id: str, *, persist: bool = True) -> None:
@@ -375,8 +381,9 @@ class MainWindow(QMainWindow):
         return self._provider
 
     def start_provider(self) -> None:
-        """Start provider-owned services (Orion Core) at application bootstrap."""
-        starter = getattr(self._provider, "start", None)
+        """Connect to Core through the Command Centre's background worker."""
+        page = self._pages.get("command_centre")
+        starter = getattr(page, "start_provider", None)
         if callable(starter):
             starter()
 

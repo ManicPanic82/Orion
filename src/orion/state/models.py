@@ -51,12 +51,14 @@ class TaskState(StrEnum):
 
     CREATED = "created"
     PLANNED = "planned"
+    AWAITING_APPROVAL = "awaiting_approval"
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
     PARTIAL = "partial"
     PAUSED = "paused"
     CANCELLED = "cancelled"
+    REJECTED = "rejected"
     SIMULATED = "simulated"
 
 
@@ -78,6 +80,15 @@ class TaskSummary:
     title: str
     state: TaskState
     note: str = ""
+    cancellation_status: str = "none"
+    progress_completed: int = 0
+    progress_total: int = 0
+    failure_code: str = ""
+    recovery_safe: bool = True
+    request: str = ""
+    plan_hash: str = ""
+    approval_status: str = "not_requested"
+    steps: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,3 +121,4 @@ class CommandResult:
     accepted: bool
     simulated: bool
     message: str
+    task_id: str = ""

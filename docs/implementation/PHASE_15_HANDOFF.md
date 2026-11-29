@@ -3,6 +3,20 @@
 Phase: 15
 Status (2026-11-27): **foundation implemented; real validation NOT performed**
 
+## Milestone 3 — Resident AI local inference (2026-11-27)
+
+The model integration part of this phase now supports opt-in Ollama and LM
+Studio local OpenAI-compatible endpoints through the existing `ModelManager`
+host. Chat history is durable in Core SQLite; embedded and remote Core modes
+stream over worker threads. Conversation stop is requested separately from
+confirmed completion, and generated text cannot directly invoke capabilities.
+Task creation is an explicit UI action through Core's existing objective/task
+pipeline and Permission Gateway.
+
+Focused validation on this integration used HTTP fakes and a mock Core. No real
+Ollama/LM Studio installation or GPU inference was available/used in this
+validation. Hardware support remains unvalidated as recorded below.
+
 ## Historical validation (phase branch)
 
 - `.\.venv\Scripts\python.exe -m pytest` → 243 passed.

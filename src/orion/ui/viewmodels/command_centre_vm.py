@@ -12,7 +12,7 @@ from collections.abc import Callable
 from orion.config.settings import Severity
 from orion.state.models import MAX_COMMAND_LENGTH, AppSnapshot, CommandResult
 from orion.state.provider import StateProvider
-from orion.ui.viewmodels.console_vm import ConsoleViewModel
+from orion.ui.viewmodels.console_vm import ConsoleEntry, ConsoleViewModel
 
 __all__ = ["CommandCentreViewModel", "COMMAND_MAX_LENGTH"]
 
@@ -50,33 +50,44 @@ class CommandCentreViewModel:
 
     def submit(self, text: str) -> CommandResult:
         """Validate and submit ``text``, mirroring the outcome into the console."""
+        prepared = self.prepare_submission(text)
+        if isinstance(prepared, CommandResult):
+            self.record_result(prepared)
+            return prepared
+        stripped, request_id = prepared
+        result = self._provider.submit_command(stripped, request_id)
+        self.record_result(result)
+        return result
+
+    def prepare_submission(self, text: str) -> tuple[str, str] | CommandResult:
+        """Validate UI input and allocate its stable idempotency request ID."""
         stripped = text.strip()
         request_id = str(self._request_id_factory())
-
         if not stripped:
-            result = CommandResult(
-                request_id=request_id,
-                accepted=False,
-                simulated=True,
-                message="Enter an objective before submitting.",
-            )
-            self._last_result = result
-            self._console.append(Severity.WARNING, "composer", result.message)
-            return result
-
+            return CommandResult(request_id, False, True, "Enter an objective before submitting.")
         if len(stripped) > COMMAND_MAX_LENGTH:
-            result = CommandResult(
-                request_id=request_id,
-                accepted=False,
-                simulated=True,
-                message=f"Objective exceeds {COMMAND_MAX_LENGTH} characters.",
+            return CommandResult(
+                request_id,
+                False,
+                True,
+                f"Objective exceeds {COMMAND_MAX_LENGTH} characters.",
             )
-            self._last_result = result
-            self._console.append(Severity.WARNING, "composer", result.message)
-            return result
+        return stripped, request_id
 
-        result = self._provider.submit_command(stripped, request_id)
+    def record_result(self, result: CommandResult) -> None:
+        """Update UI-owned result/console state after a provider call returns."""
         self._last_result = result
         severity = Severity.INFO if result.accepted else Severity.WARNING
         self._console.append(severity, "composer", result.message)
-        return result
+
+    def seed_events(self, snapshot: AppSnapshot) -> None:
+        """Copy the first authoritative snapshot's event history to the console."""
+        self._console.extend(
+            ConsoleEntry(
+                timestamp=event.timestamp,
+                severity=event.severity,
+                source=event.source,
+                message=event.message,
+            )
+            for event in snapshot.events
+        )

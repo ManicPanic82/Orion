@@ -13,6 +13,7 @@ from orion.automation.wiring import automation_config_from_providers
 from orion.config.providers import (
     SCHEMA_VERSION,
     AutomationProviderConfig,
+    FilesystemProviderConfig,
     ProviderConfigStoreError,
     ProviderConfiguration,
     ProviderConfigurationStore,
@@ -67,9 +68,23 @@ def test_default_is_mock_and_default_deny() -> None:
         "delegation",
         "gaming",
         "automation",
+        "filesystem",
     }
     assert raw["provider_mode"] == "mock"
     assert raw["automation"] == {"approved_roots": [], "allowed_executables": []}
+    assert raw["filesystem"] == {"allowed_roots": []}
+
+
+def test_filesystem_roots_are_explicit_existing_directories(tmp_path: Path) -> None:
+    root, _ = _workspace(tmp_path)
+    allowed = ProviderConfiguration(filesystem=FilesystemProviderConfig((str(root),)))
+    assert allowed.validate() == []
+    missing = ProviderConfiguration(
+        filesystem=FilesystemProviderConfig((str(tmp_path / "missing"),))
+    )
+    assert any("does not exist" in problem for problem in missing.validate())
+    relative = ProviderConfiguration(filesystem=FilesystemProviderConfig(("workspace",)))
+    assert any("absolute" in problem for problem in relative.validate())
 
 
 def test_unknown_mode_is_rejected() -> None:
@@ -153,6 +168,35 @@ def test_json_round_trip_is_atomic_and_primitive_only(tmp_path: Path) -> None:
     assert not store.path.with_name(store.path.name + ".tmp").exists()
     assert store.load() == configured
     assert json.dumps(configured.to_dict())  # no callables or exotic objects
+
+
+def test_local_model_provider_configuration_and_v1_upgrade() -> None:
+    raw = ProviderConfiguration().to_dict()
+    raw["schema_version"] = 1
+    legacy = ProviderConfiguration.from_dict(raw)
+    assert legacy.schema_version == SCHEMA_VERSION
+    assert legacy.model_host.endpoint == ""
+    raw["schema_version"] = 2
+    previous = ProviderConfiguration.from_dict(raw)
+    assert previous.schema_version == SCHEMA_VERSION
+    assert previous.filesystem.allowed_roots == ()
+
+    local = ProviderConfiguration(
+        provider_mode=ProviderMode.EXTERNAL,
+        model_host=ProviderDescriptor(
+            label="Ollama",
+            backend="ollama",
+            model="qwen-local",
+            endpoint="http://127.0.0.1:11434/v1",
+            api_key_env="OLLAMA_API_KEY",
+        ),
+    )
+    assert local.validate() == []
+    unsafe = replace(
+        local,
+        model_host=replace(local.model_host, endpoint="http://models.example/v1"),
+    )
+    assert any("loopback" in issue for issue in unsafe.validate())
 
 
 def test_no_secret_or_callable_can_be_persisted(tmp_path: Path) -> None:

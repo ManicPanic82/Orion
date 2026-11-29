@@ -26,6 +26,7 @@ def _window(qtbot, store: SettingsStore, data_dir: Path) -> tuple[MainWindow, Co
 def test_bootstrap_starts_and_stops_core(qtbot, store: SettingsStore, data_dir: Path) -> None:
     window, provider = _window(qtbot, store, data_dir)
     window.start_provider()
+    qtbot.waitUntil(lambda: provider.core.state.value == "ready" and provider._started)
     assert provider.core.state.value == "ready"
     window.stop_provider()
     assert provider.core.state.value == "stopped"
@@ -39,7 +40,19 @@ def test_navigation_refreshes_authoritative_pages(
     try:
         command_centre = window.page("command_centre")
         command_centre.composer().setPlainText("echo hello")
+        qtbot.waitUntil(command_centre.submit_button().isEnabled)
         command_centre.submit_button().click()
+        qtbot.waitUntil(lambda: len(provider.core.services.task_manager.list_tasks()) == 1)
+        qtbot.waitUntil(
+            lambda: provider.core.services.task_manager.list_tasks()[0].state.value
+            == "awaiting_approval"
+        )
+        proposed = provider.core.services.task_manager.list_tasks()[0]
+        provider.core.approve_task(proposed.task_id, proposed.plan_hash)
+        qtbot.waitUntil(
+            lambda: provider.core.services.task_manager.list_tasks()[0].state.value
+            in {"completed", "failed"}
+        )
         assert len(provider.core.services.task_manager.list_tasks()) == 1
 
         # Pages are constructed before the task existed; activation must reload.
@@ -82,15 +95,29 @@ def test_refresh_removes_empty_state_labels(qtbot, store: SettingsStore, data_di
     window.start_provider()
     try:
         page = window.page("command_centre")
-        assert any(
-            label.text() == "No objectives yet. Submit one below to create a task."
-            for label in page.findChildren(QLabel)
+        qtbot.waitUntil(
+            lambda: any(
+                label.text() == "No objectives yet. Submit one below to create a task."
+                for label in page.findChildren(QLabel)
+            )
         )
         page.composer().setPlainText("echo hello")
+        qtbot.waitUntil(page.submit_button().isEnabled)
         page.submit_button().click()
+        qtbot.waitUntil(lambda: len(provider.core.services.task_manager.list_tasks()) == 1)
+        qtbot.waitUntil(
+            lambda: not any(
+                label.text().startswith("No objectives yet") for label in page.findChildren(QLabel)
+            )
+        )
         assert len(provider.core.services.task_manager.list_tasks()) == 1
         assert not any(
             label.text().startswith("No objectives yet") for label in page.findChildren(QLabel)
+        )
+        qtbot.waitUntil(
+            lambda: not any(
+                label.text().startswith("No events recorded") for label in page.findChildren(QLabel)
+            )
         )
         assert not any(
             label.text().startswith("No events recorded") for label in page.findChildren(QLabel)

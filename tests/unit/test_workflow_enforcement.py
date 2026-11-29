@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -227,3 +228,24 @@ def test_trigger_without_gateway_denies_even_when_due() -> None:
         manager.fire_trigger(trigger.trigger_id)
     assert denied.value.reason.value == "no_gateway"
     assert trigger.run_count == 0
+
+
+def test_concurrent_trigger_firings_cannot_exceed_run_or_budget_limits() -> None:
+    manager = _manager_with_goal()
+    trigger = _trigger(budget=Budget(max_calls=1), max_runs=1)
+    manager.register_trigger(trigger)
+    now = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
+
+    def fire() -> str:
+        try:
+            return "allowed" if manager.fire_trigger(trigger.trigger_id, now=now).allowed else "denied"
+        except WorkflowBudgetExceeded:
+            return "budget_exceeded"
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        outcomes = list(executor.map(lambda _index: fire(), range(24)))
+
+    assert outcomes.count("allowed") == 1
+    assert outcomes.count("budget_exceeded") == 23
+    assert trigger.run_count == 1
+    assert trigger.budget.used_calls == 1

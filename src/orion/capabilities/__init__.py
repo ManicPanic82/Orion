@@ -1,5 +1,6 @@
 """Capability framework for Orion."""
 
+from orion.capabilities.automation import AutomationCapabilities
 from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.mock import register_mock_capabilities
 from orion.capabilities.models import Capability, IdempotencyClass, RiskLevel
@@ -11,6 +12,7 @@ from orion.capabilities.permissions import (
 from orion.capabilities.registry import CapabilityRegistry
 
 __all__ = [
+    "AutomationCapabilities",
     "Capability",
     "CapabilityExecutor",
     "CapabilityRegistry",

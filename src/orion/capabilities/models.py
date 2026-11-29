@@ -23,6 +23,23 @@ class IdempotencyClass(StrEnum):
 
 @dataclass(slots=True)
 class Capability:
+    """Trusted capability declaration.
+
+    ``handler`` and ``plan_preparer`` are application code, never planner/model
+    input. ``approval_args`` optionally maps validated step input to the exact
+    payload hashed into a gateway approval; this lets a capability bind a
+    canonical, resolved request (for example a process launch context) rather
+    than the raw planner input.
+
+    ``self_authorizing`` is a narrow, trusted opt-in for capabilities whose
+    handler already performs the single Permission Gateway decision inside its
+    own hardened boundary (for example the automation executor). Such a
+    capability still has its input/resources validated and its lifecycle
+    recorded by :class:`~orion.capabilities.executor.CapabilityExecutor`, but
+    the executor does not create a second, competing decision. A planner can
+    never set this flag.
+    """
+
     capability_id: str
     version: str = "1"
     name: str = ""
@@ -36,6 +53,9 @@ class Capability:
     supports_cancellation: bool = True
     idempotency: IdempotencyClass = IdempotencyClass.NON_IDEMPOTENT
     handler: Callable[..., Any] | None = None
+    plan_preparer: Callable[[dict[str, Any]], tuple[dict[str, Any], str]] | None = None
+    approval_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    self_authorizing: bool = False
     available: bool = True
 
     def __post_init__(self) -> None:
@@ -43,6 +63,10 @@ class Capability:
             self.idempotency = IdempotencyClass(self.idempotency)
         if isinstance(self.risk, str):
             self.risk = RiskLevel(self.risk)
+        if not isinstance(self.self_authorizing, bool):
+            raise ValueError("self_authorizing must be a boolean")
+        if self.approval_args is not None and not callable(self.approval_args):
+            raise ValueError("approval_args must be callable")
         if not self.capability_id.strip():
             raise ValueError("capability_id must not be empty")
         if not isinstance(self.required_scopes, list):
@@ -60,10 +84,7 @@ class Capability:
             raise ValueError("resource_fields must not contain duplicates")
         if "*" in self.resource_fields and self.resource_fields != ["*"]:
             raise ValueError("global resource selector '*' must be declared alone")
-        if (
-            self.idempotency is not IdempotencyClass.READ_ONLY
-            and not self.resource_fields
-        ):
+        if self.idempotency is not IdempotencyClass.READ_ONLY and not self.resource_fields:
             raise ValueError(
                 "side-effecting capabilities must declare resource_fields or explicit ['*']"
             )
@@ -80,5 +101,6 @@ class Capability:
             "timeout_s": self.timeout_s,
             "supports_cancellation": self.supports_cancellation,
             "idempotency": self.idempotency.value,
+            "self_authorizing": self.self_authorizing,
             "available": self.available,
         }

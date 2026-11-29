@@ -42,9 +42,10 @@ class SchedulerOutcome(StrEnum):
 
 
 class NotificationDelivery(StrEnum):
-    """Whether a user-facing notification was actually delivered."""
+    """What is known about a notification request's delivery."""
 
-    DELIVERED = "delivered"
+    REQUESTED = "requested"
+    """A configured notification sink accepted the request; display is unverified."""
     DEFERRED = "deferred"
     """Quiet hours deferred a non-critical notification."""
 

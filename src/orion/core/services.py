@@ -171,6 +171,7 @@ class CoreServices:
     delegation_manager: DelegationManager | None = None
     gaming_manager: GamingManager | None = None
     events: Any = field(default=None)
+    conversation_manager: Any = None
     startup_timestamp: str = field(default_factory=_utc_now)
 
 
@@ -228,6 +229,44 @@ def build_default_services(
     experience_recorder = ExperienceRecorder(store=SQLiteExperienceStore(db_path))
     registry = CapabilityRegistry()
     register_mock_capabilities(registry)
+    # Register workspace-scoped filesystem capabilities for provider-configured
+    # roots. Preserves workspace confinement; no broader authorization grants.
+    if provider_config is not None:
+        _register_filesystem_capabilities(registry, provider_config)
+    # Register the automation.execute capability so the planner and agent can
+    # reference it in plans. The capability is bound to the Permission Gateway
+    # for execution gating; mere registration does not grant execution rights.
+    # Register the automation.execute capability directly so the planner can
+    # reference it even when no AutomationConfig is supplied. The capability is
+    # self-authorizing and will be gated by the Permission Gateway at
+    # execution time.
+    from orion.capabilities.models import Capability as _Capability
+    from orion.capabilities.models import IdempotencyClass as _IdempotencyClass
+    from orion.capabilities.models import RiskLevel as _RiskLevel
+
+    registry.register(
+        _Capability(
+            capability_id="automation.execute",
+            name="Execute approved process",
+            description=(
+                "Run one allowlisted executable with structured arguments inside an "
+                "approved workspace. Every run is authorised by the Permission "
+                "Gateway as a non-idempotent side effect and confined to a Windows "
+                "Job Object."
+            ),
+            input_schema={},
+            required_scopes=[],
+            resource_fields=["*"],
+            risk=_RiskLevel.HIGH,
+            idempotency=_IdempotencyClass.NON_IDEMPOTENT,
+            timeout_s=620.0,
+            supports_cancellation=True,
+            handler=None,  # execution goes through AutomationService.execute()
+            plan_preparer=None,
+            approval_args=None,
+            self_authorizing=True,
+        )
+    )
     executor = CapabilityExecutor(registry, gateway)
     if planner is None and model_host is not None:
         # A real host is required; the planner rejects mocks by construction.
@@ -307,6 +346,24 @@ def build_default_services(
             # Empty roots/allowlist remain an honest "not configured" state.
             automation_service = None
 
+    # Wire the AutomationCapabilities plan_preparer so that the planner's
+    # review preview (e.g. "Run process: <executable>") is generated at plan
+    # time. This is applied after the service is constructed so the executor
+    # is available for request validation.
+    if automation_service is not None:
+        from orion.capabilities.automation import AutomationCapabilities
+
+        caps = AutomationCapabilities(automation_service)
+        # Update the automation.execute capability registration with the
+        # proper plan_preparer and approval_args. Must modify the original
+        # capability stored in the registry (not a snapshot from .get()).
+        for cap_id in registry.list_ids():
+            if cap_id == "automation.execute":
+                registry._capabilities[cap_id].plan_preparer = caps.plan_preparer
+                registry._capabilities[cap_id].approval_args = caps.approval_args
+                registry._capabilities[cap_id].handler = caps.execute
+                break
+
     model_manager = ModelManager(host=model_host) if model_host is not None else ModelManager()
     trainer_connector = (
         RealTrainerConnector(transport=trainer_transport) if trainer_transport is not None else None
@@ -341,7 +398,29 @@ def build_default_services(
         voice_manager=voice_manager,
         delegation_manager=delegation_manager,
         gaming_manager=gaming_manager,
+        conversation_manager=_build_conversation_manager(db_path, model_manager),
     )
+
+
+def _register_filesystem_capabilities(
+    registry: CapabilityRegistry, provider_config: ProviderConfiguration
+) -> None:
+    """Register WorkspaceCapabilities for provider-configured filesystem roots."""
+    fs = getattr(provider_config, "filesystem", None)
+    roots = list(getattr(fs, "allowed_roots", ()) or ())
+    if not roots:
+        return
+    from orion.capabilities.filesystem import WorkspaceCapabilities
+
+    WorkspaceCapabilities(allowed_roots=[str(r) for r in roots]).register(registry)
+
+
+def _build_conversation_manager(db_path: Any, model_manager: ModelManager) -> Any:
+    """Compose a ConversationManager over a SQLite store and the core model manager."""
+    from orion.conversations.manager import ConversationManager
+    from orion.conversations.store import ConversationStore
+
+    return ConversationManager(store=ConversationStore(db_path), model_manager=model_manager)
 
 
 def register_mock_model_profile(model_manager: ModelManager) -> ModelProfile:

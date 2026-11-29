@@ -20,6 +20,7 @@ from __future__ import annotations
 import secrets
 import uuid
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,7 @@ from orion.state.models import (
     TaskState,
     TaskSummary,
 )
+from orion.tasks.manager import TaskOperationError
 from orion.tasks.models import Task, TaskStepState
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -69,27 +71,67 @@ def _task_summary(task: Task) -> TaskSummary:
         notes.append(f"{done}/{total} steps done")
     if task.result_summary:
         notes.append(task.result_summary)
+    if task.failure_code:
+        notes.append(task.failure_code)
+    failed_step = next((step for step in task.steps if step.error), None)
+    if failed_step is not None:
+        notes.append(failed_step.error or "")
     return TaskSummary(
         task_id=task.task_id,
         title=task.title or task.task_id[:8],
         state=_map_task_state(task),
         note="; ".join(notes),
+        cancellation_status=task.cancellation_status.value,
+        progress_completed=done,
+        progress_total=total,
+        failure_code=task.failure_code or "",
+        recovery_safe=task.recovery_safe,
+        request=task.request,
+        plan_hash=task.plan_hash,
+        approval_status=task.approval_status,
+        steps=tuple(step.as_dict() for step in task.steps),
     )
 
 
 def _api_task_summary(task: ApiTaskRecord) -> TaskSummary:
-    total = len(task.steps)
-    done = sum(1 for step in task.steps if step.state == "completed")
+    done, total = task.progress
     notes: list[str] = []
     if total:
         notes.append(f"{done}/{total} steps done")
     if task.result_summary:
         notes.append(task.result_summary)
+    if task.failure_code:
+        notes.append(task.failure_code)
+    failed_step = next((step for step in task.steps if step.error), None)
+    if failed_step is not None:
+        notes.append(failed_step.error or "")
     return TaskSummary(
         task_id=task.task_id,
         title=task.title or task.task_id[:8],
         state=_map_state_value(task.state),
         note="; ".join(notes),
+        cancellation_status=task.cancellation_status,
+        progress_completed=done,
+        progress_total=total,
+        failure_code=task.failure_code or "",
+        recovery_safe=task.recovery_safe,
+        request=task.request,
+        plan_hash=task.plan_hash,
+        approval_status=task.approval_status,
+        steps=tuple(
+            {
+                "step_id": step.step_id,
+                "capability_id": step.capability_id,
+                "input": step.input,
+                "review_preview": step.review_preview,
+                "output": step.output,
+                "expected_outcome": step.expected_outcome,
+                "dependencies": step.dependencies,
+                "risk": step.risk,
+                "approval_required": step.approval_required,
+            }
+            for step in task.steps
+        ),
     )
 
 
@@ -257,17 +299,94 @@ class CoreStateProvider:
             return self._remote_submit(command, request_id)
         assert self._core is not None
         simulated = self.is_mock
-        task = self._core.submit_objective(command, request_id=request_id)
-        finished = self._core.run_task(task.task_id)
+        task = self._core.accept_objective(command, request_id=request_id)
+        try:
+            self._core.start_task(task.task_id)
+        except TaskOperationError:
+            # An idempotent repeated objective may already be running or terminal.
+            task = self._core.services.task_manager.get_task(task.task_id)
         return CommandResult(
             request_id=request_id,
             accepted=True,
             simulated=simulated,
             message=(
                 f"Accepted. Objective {task.objective_id} -> task {task.task_id} "
-                f"(state: {finished.state.value})."
+                f"(state: {task.state.value}). Plan generation is queued for review."
             ),
+            task_id=task.task_id,
         )
+
+    def cancel_task(self, task_id: str):
+        """Request task cancellation in either Core ownership mode."""
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.cancel_task(task_id, request_id=uuid.uuid4().hex)
+        assert self._core is not None
+        return self._core.cancel_task(task_id)
+
+    def approve_task(self, task_id: str, plan_hash: str):
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.approve_task(task_id, plan_hash)
+        assert self._core is not None
+        return self._core.approve_task(task_id, plan_hash)
+
+    def reject_task(self, task_id: str):
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.reject_task(task_id)
+        assert self._core is not None
+        return self._core.reject_task(task_id)
+
+    def resident_ai_status(self) -> dict[str, object]:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.resident_ai_status()
+        assert self._core is not None
+        return self._core.resident_ai_status()
+
+    def conversations(self) -> list | tuple:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.conversations()
+        assert self._core is not None
+        return self._core.services.conversation_manager.list()
+
+    def create_conversation(self, title: str = "New conversation") -> object:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.create_conversation(title)
+        assert self._core is not None
+        return self._core.services.conversation_manager.create(title)
+
+    def conversation(self, conversation_id: str) -> dict[str, object]:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.conversation(conversation_id)
+        assert self._core is not None
+        item, messages = self._core.services.conversation_manager.get(conversation_id)
+        return {"conversation": item, "messages": messages}
+
+    def stream_conversation_message(
+        self, conversation_id: str, text: str, on_delta: Callable[[str], None]
+    ) -> dict[str, object]:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.stream_conversation_message(
+                conversation_id, text, on_delta=on_delta
+            )
+        assert self._core is not None
+        message = self._core.services.conversation_manager.respond(
+            conversation_id, text, on_delta=on_delta
+        )
+        return {"message_id": message.message_id, "status": message.status}
+
+    def cancel_conversation(self, conversation_id: str) -> bool:
+        if self._mode == "remote":
+            assert self._client is not None
+            return self._client.cancel_conversation(conversation_id)
+        assert self._core is not None
+        return self._core.cancel_conversation(conversation_id)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -405,11 +524,6 @@ class CoreStateProvider:
         try:
             simulated = self.is_mock
             task = self._client.submit_objective(command, request_id=request_id)
-            finished = self._client.run_task(
-                task.task_id,
-                request_id=uuid.uuid4().hex,
-                idempotency_key=f"run:{task.task_id}:{request_id}",
-            )
         except CoreApiError as error:
             if isinstance(error, CoreApiTransportError):
                 self._connected = False
@@ -427,8 +541,9 @@ class CoreStateProvider:
             simulated=simulated,
             message=(
                 f"Accepted. Objective {task.objective_id} -> task {task.task_id} "
-                f"(state: {finished.state})."
+                f"(state: {task.state}). Plan generation is queued for review."
             ),
+            task_id=task.task_id,
         )
 
     def _append_remote_event(self, event: OrionEvent) -> None:

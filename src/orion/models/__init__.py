@@ -21,6 +21,10 @@ from orion.models.host import (
     ModelHostProtocol,
     RuntimeDescription,
 )
+from orion.models.host_openai_compatible import (
+    LocalEndpointError,
+    OpenAICompatibleLocalModelHost,
+)
 from orion.models.host_real import (
     BackendCapabilityError,
     BackendCapabilityProbe,
@@ -91,6 +95,8 @@ __all__ = [
     "RealBackendError",
     "RealLocalModelHost",
     "RealModelHost",
+    "OpenAICompatibleLocalModelHost",
+    "LocalEndpointError",
     "RealRuntimeDescription",
     "RuntimeDescription",
     "TokenizerRef",

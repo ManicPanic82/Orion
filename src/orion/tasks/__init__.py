@@ -2,6 +2,7 @@
 
 from orion.tasks.manager import TaskManager
 from orion.tasks.models import (
+    CancellationStatus,
     IdempotencyClass,
     Objective,
     ObjectiveState,
@@ -20,6 +21,8 @@ from orion.tasks.state_machine import (
 )
 
 __all__ = [
+    "CancellationStatus",
+    "CancellationStatus",
     "IdempotencyClass",
     "InMemoryTaskRepository",
     "InvalidTransitionError",

@@ -45,6 +45,7 @@ class MockStateProvider:
         self._tasks: list[TaskSummary] = []
         self._event_counter = 0
         self._task_counter = 0
+        self._conversations: dict[str, dict[str, object]] = {}
 
         self._record(
             Severity.INFO,
@@ -116,7 +117,72 @@ class MockStateProvider:
                 f"Recorded simulated request {task.task_id}. "
                 "No agent, model, or tool executed this command."
             ),
+            task_id=task.task_id,
         )
+
+    def cancel_task(self, task_id: str) -> TaskSummary:
+        """Mark a simulated task cancelled without claiming real execution."""
+        for index, task in enumerate(self._tasks):
+            if task.task_id == task_id and task.state is TaskState.SIMULATED:
+                cancelled = TaskSummary(
+                    task_id=task.task_id,
+                    title=task.title,
+                    state=TaskState.CANCELLED,
+                    note="Simulated task cancelled. Nothing was executed.",
+                    cancellation_status="confirmed",
+                )
+                self._tasks[index] = cancelled
+                return cancelled
+        raise KeyError(f"task not found: {task_id}")
+
+    def approve_task(self, task_id: str, plan_hash: str):
+        raise RuntimeError("task approval is unavailable in the mock provider")
+
+    def reject_task(self, task_id: str):
+        raise RuntimeError("task rejection is unavailable in the mock provider")
+
+    def resident_ai_status(self) -> dict[str, object]:
+        return {
+            "connected": False,
+            "mock": True,
+            "state": "unloaded",
+            "provider": "mock",
+            "model": "",
+            "error": "The mock provider has no inference endpoint.",
+        }
+
+    def conversations(self) -> tuple[dict[str, object], ...]:
+        return tuple(self._conversations.values())
+
+    def create_conversation(self, title: str = "New conversation") -> dict[str, object]:
+        import uuid
+
+        now = self._clock().isoformat()
+        record: dict[str, object] = {
+            "conversation_id": uuid.uuid4().hex,
+            "title": title[:120],
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+        }
+        self._conversations[str(record["conversation_id"])] = record
+        return record
+
+    def conversation(self, conversation_id: str) -> dict[str, object]:
+        from copy import deepcopy
+
+        try:
+            return deepcopy(self._conversations[conversation_id])
+        except KeyError as error:
+            raise KeyError("conversation not found") from error
+
+    def stream_conversation_message(
+        self, conversation_id: str, text: str, on_delta: Callable[[str], None]
+    ) -> dict[str, object]:
+        raise RuntimeError("mock provider has no model; no response was generated")
+
+    def cancel_conversation(self, conversation_id: str) -> bool:
+        return False
 
     # -- internals --------------------------------------------------------
 

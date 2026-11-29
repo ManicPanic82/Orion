@@ -45,6 +45,7 @@ class WorkflowManager:
         self._authorizations: list[WorkflowAuthorization] = []
         self._goal_budgets: dict[str, Budget] = {}
         self._lock = threading.RLock()
+        self._trigger_locks: dict[str, threading.Lock] = {}
         if store is not None:
             self._restore(store)
 
@@ -442,13 +443,89 @@ class WorkflowManager:
         tokens: int = 0,
         seconds: float = 0.0,
     ) -> WorkflowAuthorization:
-        """Evaluate, gate and account for a trigger firing.
+        """Evaluate and account for a trigger without executing its capability."""
+        # Resolve first so arbitrary unknown IDs cannot grow the lock table.
+        self.get_trigger(trigger_id)
+        with self._lock:
+            trigger_lock = self._trigger_locks.setdefault(trigger_id, threading.Lock())
+        with trigger_lock:
+            return self._fire_trigger_internal(
+                trigger_id,
+                now=now,
+                args=args,
+                task_id=task_id,
+                calls=calls,
+                tokens=tokens,
+                seconds=seconds,
+            )
 
-        This is a scheduling primitive, not an executor: it returns an
-        authorisation record and never starts a capability or side effect.
-        """
+    def _fire_trigger_internal(
+        self,
+        trigger_id: str,
+        *,
+        now: datetime | None = None,
+        args: dict[str, Any] | None = None,
+        task_id: str | None = None,
+        calls: int = 1,
+        tokens: int = 0,
+        seconds: float = 0.0,
+    ) -> WorkflowAuthorization:
+        """Internal trigger firing logic, protected by per-trigger lock."""
         trigger = self.get_trigger(trigger_id)
         current = now or datetime.now(UTC)
+
+        # -- validate linked targets before any other check --------------------
+        if trigger.procedure_id:
+            procedure = self.get_procedure(trigger.procedure_id)
+            if procedure.review_state is not ReviewState.APPROVED:
+                self._fail(
+                    "trigger",
+                    trigger_id,
+                    WorkflowBlockReason.NOT_APPROVED,
+                    details=f"procedure {trigger.procedure_id} not approved",
+                )
+            if not procedure.enabled:
+                self._fail(
+                    "trigger",
+                    trigger_id,
+                    WorkflowBlockReason.DISABLED,
+                    details=f"procedure {trigger.procedure_id} disabled",
+                )
+        if trigger.goal_id:
+            goal = self.get_goal(trigger.goal_id)
+            if goal.stopped:
+                self._fail(
+                    "trigger",
+                    trigger_id,
+                    WorkflowBlockReason.STOPPED,
+                    details=f"goal {trigger.goal_id} stopped",
+                )
+            if not goal.enabled:
+                self._fail(
+                    "trigger",
+                    trigger_id,
+                    WorkflowBlockReason.DISABLED,
+                    details=f"goal {trigger.goal_id} disabled",
+                )
+            # Validate procedures linked through the goal
+            for proc_id in goal.procedure_ids:
+                proc = self.get_procedure(proc_id)
+                if proc.review_state is not ReviewState.APPROVED:
+                    self._fail(
+                        "trigger",
+                        trigger_id,
+                        WorkflowBlockReason.NOT_APPROVED,
+                        details=f"goal-linked procedure {proc_id} not approved",
+                    )
+                if not proc.enabled:
+                    self._fail(
+                        "trigger",
+                        trigger_id,
+                        WorkflowBlockReason.DISABLED,
+                        details=f"goal-linked procedure {proc_id} disabled",
+                    )
+
+        # --- stop / enabled / quiet hours / due / budget gates ---
         if trigger.stopped:
             self._fail("trigger", trigger_id, WorkflowBlockReason.STOPPED)
         if not trigger.enabled:

@@ -94,6 +94,14 @@ class AutomationService:
     def approved_roots(self) -> tuple[str, ...]:
         return self._executor.approved_roots
 
+    @property
+    def default_timeout_s(self) -> float:
+        return self._config.default_timeout_s
+
+    @property
+    def output_cap(self) -> int:
+        return self._config.output_cap
+
     def register_profile(self, profile: CommandProfile) -> CommandProfile:
         if not profile.profile_id or not profile.executable:
             raise ValueError("command profile requires profile_id and executable")
@@ -108,9 +116,20 @@ class AutomationService:
             outcome = "denied" if isinstance(exc, PermissionError) else "error"
             self._append_audit(request, outcome=outcome, error=str(exc))
             raise
+        # The audit record must describe what actually happened: a cancelled or
+        # timed-out run is not a completed one, even though the executor
+        # returned a structured result rather than raising.
+        if result.cancelled:
+            outcome = "cancelled"
+        elif result.timed_out:
+            outcome = "timed_out"
+        elif result.error or result.exit_code not in (0, None):
+            outcome = "failed"
+        else:
+            outcome = "completed"
         self._append_audit(
             request,
-            outcome="completed",
+            outcome=outcome,
             exit_code=result.exit_code,
             error=result.error,
             redacted=result.redacted,

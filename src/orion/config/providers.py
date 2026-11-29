@@ -3,11 +3,12 @@
 This document describes *which* external facilities the user has selected. It
 is deliberately not a runtime registry:
 
-* It stores only non-secret descriptors (human labels, backend names and
-  absolute paths). **No tokens, credentials, endpoints with embedded secrets,
+* It stores non-secret descriptors, including approved HTTP loopback model
+  endpoints. **No tokens, credentials, endpoints with embedded secrets,
   callables, transports or adapters are stored or inferred from it.**
-* The real implementation of every provider is injected programmatically via
-  :func:`orion.core.services.build_default_services`. Selecting ``EXTERNAL``
+* Real providers are injected programmatically via
+  :func:`orion.core.services.build_default_services`, except the built-in
+  Ollama/LM Studio local model adapters. Selecting ``EXTERNAL``
   without the corresponding injection does **not** create a substitute or a
   silent fallback: composition raises a typed
   :class:`ProviderConfigurationError`, and individual adapters raise explicit
@@ -27,13 +28,16 @@ rejected at save time; a JSON document cannot express them.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from orion.automation.wiring import _SHELL_EXECUTABLES
 from orion.config.paths import app_data_dir
@@ -50,18 +54,19 @@ __all__ = [
     "ProviderMode",
 ]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 _MAX_TEXT_LENGTH = 512
 _MAX_ENTRIES = 256
 
-_DESCRIPTOR_KEYS = ("label", "backend", "path")
+_DESCRIPTOR_KEYS = ("label", "backend", "path", "endpoint", "model", "api_key_env")
 _PROVIDER_KEYS = ("model_host", "voice_stt", "voice_tts", "delegation", "gaming")
 _TOP_LEVEL_KEYS = (
     "schema_version",
     "provider_mode",
     *_PROVIDER_KEYS,
     "automation",
+    "filesystem",
 )
 
 
@@ -97,19 +102,35 @@ class ProviderDescriptor:
     label: str = ""
     backend: str = ""
     path: str = ""
+    endpoint: str = ""
+    model: str = ""
+    api_key_env: str = ""
 
     def is_configured(self) -> bool:
         """True when the user has selected a provider for this capability."""
-        return bool(self.label or self.backend or self.path)
+        return bool(self.label or self.backend or self.path or self.endpoint or self.model)
 
     def validate(self, prefix: str, problems: list[str]) -> None:
         for key in _DESCRIPTOR_KEYS:
             _validate_text(getattr(self, key), f"{prefix}.{key}", problems)
         if self.path:
             _validate_absolute_path(self.path, f"{prefix}.path", problems)
+        if self.endpoint:
+            _validate_loopback_endpoint(self.endpoint, f"{prefix}.endpoint", problems)
+        if self.api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", self.api_key_env):
+            problems.append(f"{prefix}.api_key_env: expected an environment variable name")
+        if self.backend in {"ollama", "lm_studio"} and not self.model:
+            problems.append(f"{prefix}.model: a model identifier is required for {self.backend}")
 
     def to_dict(self) -> dict[str, str]:
-        return {"label": self.label, "backend": self.backend, "path": self.path}
+        return {
+            "label": self.label,
+            "backend": self.backend,
+            "path": self.path,
+            "endpoint": self.endpoint,
+            "model": self.model,
+            "api_key_env": self.api_key_env,
+        }
 
     @classmethod
     def from_dict(
@@ -121,6 +142,9 @@ class ProviderDescriptor:
             label=_text(section, "label", "", f"{prefix}.label", problems),
             backend=_text(section, "backend", "", f"{prefix}.backend", problems),
             path=_text(section, "path", "", f"{prefix}.path", problems),
+            endpoint=_text(section, "endpoint", "", f"{prefix}.endpoint", problems),
+            model=_text(section, "model", "", f"{prefix}.model", problems),
+            api_key_env=_text(section, "api_key_env", "", f"{prefix}.api_key_env", problems),
         )
 
 
@@ -178,6 +202,40 @@ class AutomationProviderConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class FilesystemProviderConfig:
+    """Explicit additional roots for read-only workspace capabilities.
+
+    An empty list keeps access within the dedicated ``<data-dir>/workspace``
+    selected by Core composition. Explicit roots must already exist.
+    """
+
+    allowed_roots: tuple[str, ...] = ()
+
+    def validate(self, prefix: str, problems: list[str]) -> None:
+        _validate_entries(self.allowed_roots, f"{prefix}.allowed_roots", problems)
+        roots: list[Path] = []
+        for value in self.allowed_roots:
+            resolved = _existing_directory(value, f"{prefix}.allowed_roots", problems)
+            if resolved is not None and resolved not in roots:
+                roots.append(resolved)
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {"allowed_roots": list(self.allowed_roots)}
+
+    @classmethod
+    def from_dict(
+        cls, raw: Mapping[str, Any], prefix: str, problems: list[str]
+    ) -> FilesystemProviderConfig:
+        section = _section(raw, prefix, problems)
+        _reject_unknown_keys(section, ("allowed_roots",), prefix, problems)
+        return cls(
+            allowed_roots=_strings(
+                section, "allowed_roots", f"{prefix}.allowed_roots", problems
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderConfiguration:
     """The complete versioned provider-selection document."""
 
@@ -189,6 +247,7 @@ class ProviderConfiguration:
     delegation: ProviderDescriptor = field(default_factory=ProviderDescriptor)
     gaming: ProviderDescriptor = field(default_factory=ProviderDescriptor)
     automation: AutomationProviderConfig = field(default_factory=AutomationProviderConfig)
+    filesystem: FilesystemProviderConfig = field(default_factory=FilesystemProviderConfig)
 
     def validate(self) -> list[str]:
         """Return every invariant violation; an empty list means valid."""
@@ -214,6 +273,10 @@ class ProviderConfiguration:
             problems.append("automation: expected an automation provider configuration")
         else:
             self.automation.validate("automation", problems)
+        if not isinstance(self.filesystem, FilesystemProviderConfig):
+            problems.append("filesystem: expected a filesystem provider configuration")
+        else:
+            self.filesystem.validate("filesystem", problems)
         return problems
 
     def to_dict(self) -> dict[str, Any]:
@@ -223,6 +286,7 @@ class ProviderConfiguration:
             "provider_mode": ProviderMode(self.provider_mode).value,
             **{key: getattr(self, key).to_dict() for key in _PROVIDER_KEYS},
             "automation": self.automation.to_dict(),
+            "filesystem": self.filesystem.to_dict(),
         }
 
     @classmethod
@@ -238,11 +302,14 @@ class ProviderConfiguration:
         version = raw.get("schema_version", SCHEMA_VERSION)
         if isinstance(version, bool) or not isinstance(version, int):
             problems.append(f"schema_version: expected an integer, got {type(version).__name__}")
-        elif version > SCHEMA_VERSION:
-            problems.append(
-                f"schema_version {version} is newer than this build supports "
-                f"({SCHEMA_VERSION}); refusing to interpret it"
-            )
+        elif version < 1 or version > SCHEMA_VERSION:
+            if version > SCHEMA_VERSION:
+                problems.append(
+                    f"schema_version {version} is newer than this build "
+                    f"(maximum supported: {SCHEMA_VERSION}); refusing to interpret it"
+                )
+            else:
+                problems.append(f"schema_version {version} is invalid; minimum supported is 1")
 
         mode_value = raw.get("provider_mode", ProviderMode.MOCK.value)
         try:
@@ -253,12 +320,13 @@ class ProviderConfiguration:
             problems.append(f"provider_mode {mode_value!r} is not one of [{allowed}]")
 
         config = cls(
-            schema_version=version
-            if isinstance(version, int) and not isinstance(version, bool)
-            else 0,
+            # Version 1 is a compatible legacy form; its new local-model
+            # descriptor values default empty and it is upgraded on next save.
+            schema_version=SCHEMA_VERSION,
             provider_mode=mode,
             **{key: ProviderDescriptor.from_dict(raw, key, problems) for key in _PROVIDER_KEYS},
             automation=AutomationProviderConfig.from_dict(raw, "automation", problems),
+            filesystem=FilesystemProviderConfig.from_dict(raw, "filesystem", problems),
         )
         problems.extend(config.validate())
         if problems:
@@ -368,6 +436,32 @@ def _validate_absolute_path(value: Any, field_name: str, problems: list[str]) ->
         problems.append(f"{field_name}: path must not contain '..' segments")
         return None
     return path
+
+
+def _validate_loopback_endpoint(value: str, field_name: str, problems: list[str]) -> None:
+    """Local model endpoints may not silently send private prompts off-device."""
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+        loopback = hostname == "localhost" or (
+            hostname is not None and ipaddress.ip_address(hostname).is_loopback
+        )
+        valid = (
+            parsed.scheme == "http"
+            and loopback
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.query == ""
+            and parsed.fragment == ""
+            and parsed.path in {"", "/v1"}
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        problems.append(
+            f"{field_name}: expected an HTTP loopback endpoint without credentials, "
+            "query, or custom path"
+        )
 
 
 def _validate_entries(values: Any, field_name: str, problems: list[str]) -> None:
