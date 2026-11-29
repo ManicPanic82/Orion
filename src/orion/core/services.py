@@ -57,8 +57,8 @@ from orion.learning.manager import LearningManager
 from orion.learning.store import LearningStore
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
-from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.models.host import ModelHost
+from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
 from orion.permissions.gateway import PermissionGateway
