@@ -432,19 +432,44 @@ def test_cancellation_terminates_and_confirms(tmp_path: Path) -> None:
         "    time.sleep(0.05)\n",
     )
     cancel = threading.Event()
-    threading.Timer(0.3, cancel.set).start()
-    result = _executor(tmp_path).execute(
-        ExecutionRequest(
-            executable=sys.executable,
-            args=[str(script)],
-            working_dir=str(tmp_path),
-            timeout_s=30,
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            _executor(tmp_path).execute(
+                ExecutionRequest(
+                    executable=sys.executable,
+                    args=[str(script)],
+                    working_dir=str(tmp_path),
+                    timeout_s=30,
+                ),
+                cancel_event=cancel,
+            )
         ),
-        cancel_event=cancel,
+        daemon=True,
     )
+    worker.start()
+    try:
+        # Wait for observable child activity instead of assuming process startup
+        # completes within an arbitrary timer delay on every Windows machine.
+        startup_deadline = time.monotonic() + 10
+        while (
+            not beat.exists()
+            and worker.is_alive()
+            and time.monotonic() < startup_deadline
+        ):
+            time.sleep(0.01)
+        assert beat.exists(), "child did not start before the startup deadline"
+        cancel.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "execution did not finish after cancellation"
+    finally:
+        cancel.set()
+        worker.join(timeout=5)
+
+    assert len(results) == 1
+    result = results[0]
     assert result.cancelled is True
     assert result.termination_confirmed is True
-    assert beat.exists(), "child never started before cancellation"
     size_after = beat.stat().st_size
     time.sleep(0.4)
     assert beat.stat().st_size == size_after, "child kept running after cancellation"
