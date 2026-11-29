@@ -5,6 +5,9 @@ from __future__ import annotations
 from orion.core.health import HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.service import OrionCore, OrionCoreStatus
+from orion.core.services import build_default_services
+from orion.models.host import MockModelHost, RuntimeDescription
+from orion.models.profile import ModelProfile
 
 
 def test_core_starts_into_ready_state_and_serves_the_api() -> None:
@@ -38,6 +41,46 @@ def test_core_started_event_reports_the_composed_model_and_planner() -> None:
         snapshot = core.snapshot_payload()
         assert snapshot["model"]["profile_id"] == "mock-base"
         assert snapshot["model"]["backend"] == "mock"
+    finally:
+        core.stop()
+
+
+
+def test_core_keeps_api_available_and_reports_real_model_startup_failure(tmp_path) -> None:
+    class FailingRealHost(MockModelHost):
+        @property
+        def is_mock(self) -> bool:
+            return False
+
+        def describe_runtime(self) -> RuntimeDescription:
+            return RuntimeDescription(backend="ollama", mock=False)
+
+        def load(self, profile: ModelProfile) -> None:
+            raise RuntimeError("local endpoint is unavailable")
+
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        model_host=FailingRealHost(),
+    )
+    services.configured_model_profile = ModelProfile(
+        profile_id="resident-ollama",
+        base_model="offline-model",
+        backend="ollama",
+    )
+    core = OrionCore(services=services)
+    received = []
+    core.events.subscribe(received.append)
+
+    status = core.start()
+    try:
+        assert status.state is CoreLifecycleState.DEGRADED
+        assert status.api_listening is True
+        started = next(event for event in received if event.type == "core.started")
+        assert started.payload["model"] == "unavailable"
+        assert "local endpoint is unavailable" in started.payload["model_startup_error"]
+        snapshot = core.snapshot_payload()
+        assert snapshot["model"]["ready"] is False
+        assert "local endpoint is unavailable" in snapshot["model"]["last_error"]
     finally:
         core.stop()
 
