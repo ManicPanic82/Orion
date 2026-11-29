@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from orion.agent.planner import MockPlanner
@@ -367,6 +366,13 @@ class OrionCore:
                 "mock": flags["model"],
                 "state": model_status.state.value,
                 "ready": bool(self._services.model_manager.is_ready),
+                "profile_id": model_status.active_profile_id,
+                "backend": (
+                    self._services.model_manager.active_profile.base_model.backend
+                    if self._services.model_manager.active_profile is not None
+                    else None
+                ),
+                "last_error": model_status.last_error,
                 "detail": model_detail,
             },
             "tasks": self.objectives_payload(),
