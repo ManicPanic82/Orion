@@ -22,7 +22,7 @@ Date: 2026-11-29
 - A conversation request completed through `ConversationManager.respond` with streaming deltas.
 
 ## Measured observations
-- Cold-start inference for `tinyllama:latest` exceeded the previous 10-second socket timeout; observed approximately 10.7 seconds.
+- Cold-start inference for `tinyllama:latest` took approximately 47 seconds on the first request after model load; the follow-up benchmark request did not complete within 120 seconds, so warm-request timings were not recorded.
 - Orion host timeout was adjusted from 10 seconds to 30 seconds to accommodate model loading while preserving 0.5-second cancellation polling.
 
 ## Not validated
