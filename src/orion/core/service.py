@@ -8,8 +8,8 @@ permission gateway, model manager, experience recorder, and learning manager.
 from __future__ import annotations
 
 import threading
-from contextlib import suppress
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from orion.agent.planner import MockPlanner
@@ -582,3 +582,5 @@ class OrionCore:
 
     def objective_tasks_payload(self, objective_id: str) -> list[dict[str, Any]]:
         return [self.task_payload(task) for task in self.objective_tasks(objective_id)]
+
+
