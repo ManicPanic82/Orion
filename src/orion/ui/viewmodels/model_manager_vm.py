@@ -26,3 +26,10 @@ class ModelManagerViewModel:
         if callable(discover):
             return discover()
         return self._manager.list_profiles()
+
+    def load_profile(self, profile_id: str) -> None:
+        profile = self._manager.get_profile(profile_id)
+        self._manager.load_profile(profile)
+
+    def unload(self) -> None:
+        self._manager.unload()

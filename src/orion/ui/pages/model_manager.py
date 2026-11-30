@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -56,6 +57,16 @@ class ModelManagerPage(QWidget):
         profiles_card.add_widget(self._list)
         outer.addWidget(profiles_card)
 
+        button_row = QHBoxLayout()
+        self._load_button = QPushButton("Load selected", self)
+        self._load_button.clicked.connect(self._load_selected)
+        button_row.addWidget(self._load_button)
+        self._unload_button = QPushButton("Unload", self)
+        self._unload_button.clicked.connect(self._unload)
+        button_row.addWidget(self._unload_button)
+        button_row.addStretch(1)
+        outer.addLayout(button_row)
+
         self._last_error_label = QLabel("", self)
         self._last_error_label.setProperty("role", "muted")
         self._last_error_label.setWordWrap(True)
@@ -92,3 +103,30 @@ class ModelManagerPage(QWidget):
             )
             item.setData(Qt.ItemDataRole.UserRole, profile.profile_id or profile.name)
             self._list.addItem(item)
+
+    def _selected_profile_id(self) -> str | None:
+        item = self._list.currentItem()
+        if item is None:
+            return None
+        value = item.data(Qt.ItemDataRole.UserRole)
+        return str(value) if value is not None else None
+
+    def _load_selected(self) -> None:
+        profile_id = self._selected_profile_id()
+        if not profile_id:
+            self._last_error_label.setText("Select a profile first.")
+            return
+        try:
+            self._vm.load_profile(profile_id)
+            self._last_error_label.setText("")
+        except Exception as exc:  # pragma: no cover - UI error path
+            self._last_error_label.setText(str(exc))
+        self.refresh()
+
+    def _unload(self) -> None:
+        try:
+            self._vm.unload()
+            self._last_error_label.setText("")
+        except Exception as exc:  # pragma: no cover - UI error path
+            self._last_error_label.setText(str(exc))
+        self.refresh()
