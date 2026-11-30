@@ -14,6 +14,99 @@ controlled workspace writes, real local inference via Ollama, and an honest UI.
 - Do not alter user data or credentials without explicit approval.
 - Run tests and update docs after every phase.
 
+## Phase K — Integration and reconciliation (new first phase)
+
+Goal: Close the integration gap between existing subsystems before adding further capabilities.
+
+Tasks:
+- Inventory all services, providers, capabilities, UI entry points, background workers and persistence paths; classify each as REAL, MOCK, UNAVAILABLE or UNVALIDATED using runtime evidence.
+- Trace complete user-facing flows across Core, Resident Agent, task manager, planner, gateway, executor, verification, experience capture, memory and UI.
+- Identify duplicate implementations, unreachable code, disconnected pages/actions, incompatible contracts, hard-coded simulated state, and unhandled provider failure paths.
+- Establish integration tests for objective intake → plan review → approval → execution → verification → result/experience persistence → restart/resume.
+- Verify embedded and remote Core behaviour parity where supported; explicitly document exceptions.
+- Reconcile phase reports, README claims and roadmap status against the current source and executed evidence.
+- Preserve current architectural decisions and user modifications; no unrelated project changes.
+
+Exit criteria:
+- Evidence-backed subsystem inventory and findings report.
+- Highest-priority cross-layer defects repaired with regression coverage.
+- Full suite, lint, compile and launch checks run and reported honestly.
+- All unresolved findings have severity, rationale, owner/workstream and acceptance criteria.
+
+## Phase L — Objective verification, cancellation and recovery
+
+Goal: Make completion, cancellation, uncertainty and recovery trustworthy across the durable task lifecycle.
+
+Tasks:
+- Audit state transitions and terminal-state invariants across executor, agent, task manager, Core/API and UI.
+- Prevent cancellation or other terminal states being overwritten by final verification or late worker results.
+- Make verification outcomes explicit: VERIFIED, PARTIAL, FAILED, UNCERTAIN or RECOVERY_REQUIRED, with evidence and unmet criteria.
+- Ensure verification does not imply success from exit codes, HTTP status or model assertions alone.
+- Reconcile crash recovery with non-idempotent step history; quarantine uncertain actions instead of replaying blindly.
+- Test concurrent run/cancel/review requests, shutdown, restart and late completion.
+- Expose task progress, steps, result, verification status and cancellation state consistently in the UI.
+
+Exit criteria:
+- Terminal states are not overwritten by late work.
+- Cancellation and uncertain outcomes are accurately persisted.
+- Recovery never blindly replays a side-effecting action.
+- Regression and integration tests cover terminal-state races, restart and recovery.
+
+## Phase M — Real bounded scheduler workflow
+
+Goal: Validate one end-to-end scheduled workflow without weakening permissions or budgets.
+
+Tasks:
+- Audit due calculation, UTC/time-zone normalization, quiet hours, budget accounting, trigger locks and ticker shutdown/restart.
+- Repair concurrency and atomicity defects found by tests.
+- Ensure linked procedure/goal enablement, approval and stop/revoke state are rechecked at firing time.
+- Connect a real notification sink only when configured; otherwise report notification unavailable, not delivered.
+- Start with a safe read-only or explicitly reviewed workflow and keep the scheduler fail-closed.
+- Verify due trigger → policy/budget checks → task creation/approved execution path → outcome verification → persistence → notification, without bypassing plan review or the Permission Gateway.
+- Add focused scheduler tests and restart/duplicate-trigger integration tests.
+
+Exit criteria:
+- A safe bounded workflow is exercised end-to-end with evidence.
+- Trigger concurrency, quiet hours, budget, cancellation, stop and restart tests pass.
+- Notifications are reported as delivered only when confirmed.
+
+## Phase N — Operations Centre integration
+
+Goal: Make the Command Centre a coherent, actionable view of authoritative Core state.
+
+Tasks:
+- Audit navigation, implemented pages, empty/loading/error/degraded states and refresh behaviour.
+- Ensure the Command Centre displays objectives, tasks, progress, review/approval state, results, verification, failures, uncertainty, cancellation and active schedules.
+- Add actionable controls only where supported by the real service/API and Permission Gateway.
+- Ensure background execution remains Core-owned and the UI is reconnectable.
+- Reconcile embedded and remote mode presentation and service availability.
+
+Exit criteria:
+- Command Centre controls operate against authoritative state, not local simulation.
+- UI can reconnect and refresh without losing or duplicating work.
+- Relevant Qt tests and offscreen launch checks pass.
+
+## Phase O — Security and integration regression audit
+
+Goal: Re-test security invariants across all real cross-component paths.
+
+Tasks:
+- Test approval binding, stale plan invalidation, policy revocation, one-time use, concurrent requests and fail-closed behaviour.
+- Test filesystem, process, remote Core, memory/experience privacy, model/file prompt injection and logging boundaries.
+- Test scheduler and delegation privilege inheritance, failure, timeouts and uncertain outcomes.
+- Review residual Windows process and filesystem races and document mitigations/limits.
+- Add cross-layer tests for identified defects; avoid introducing parallel permission or executor mechanisms.
+
+Exit criteria:
+- Findings are documented and prioritized.
+- Critical/high findings are fixed or explicitly blocked with justification.
+- Security regression suite passes.
+- Residual risks are accurately documented.
+
+## Implementation ordering
+
+Phases K–O are a gate before proceeding with feature-completion phases A–J. Work must be evidence-led and incremental. These phases do not authorize unsafe execution, unrestricted shell access, automatic permission expansion, training promotion, external delegation or hardware/environment changes. User-controlled configuration and hardware/provider decisions remain explicit.
+
 ## Phase A — Resident real-model operation
 
 Goal: Orion uses a validated real model by default for planning and chat.
