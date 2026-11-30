@@ -150,6 +150,9 @@ class ModelManager:
         for model_id in model_ids:
             if not isinstance(model_id, str) or not model_id:
                 continue
+            # Skip Ollama cloud-only entries; they are not local resident models.
+            if "cloud" in model_id.lower():
+                continue
             if model_id in self._profiles:
                 continue
             profile = ModelProfile(
