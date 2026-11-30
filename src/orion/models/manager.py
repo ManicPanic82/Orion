@@ -9,7 +9,7 @@ from typing import Any
 from orion.models.compatibility import validate_profile
 from orion.models.errors import ModelLoadError, ProfileNotFoundError
 from orion.models.host import MockModelHost, ModelHost
-from orion.models.profile import ModelProfile
+from orion.models.profile import BaseModelRef, ModelProfile
 from orion.models.repository import InMemoryProfileRepository, ProfileRepository
 from orion.models.state import ModelLoadState, ModelManagerStatus
 
@@ -135,6 +135,30 @@ class ModelManager:
         for profile in self._repository.list():
             self._profiles.setdefault(profile.profile_id_or_name, profile)
         return list(self._profiles.values())
+
+    def discover_profiles(self) -> list[ModelProfile]:
+        """Register profiles for models reported by a local OpenAI-compatible host."""
+        available = getattr(self._host, "_available_models", None)
+        if not callable(available):
+            return self.list_profiles()
+        try:
+            model_ids = available()
+        except Exception:
+            return self.list_profiles()
+        backend = str(getattr(self._host, "backend", "") or "local")
+        endpoint = str(getattr(self._host, "endpoint", "") or "")
+        for model_id in model_ids:
+            if not isinstance(model_id, str) or not model_id:
+                continue
+            if model_id in self._profiles:
+                continue
+            profile = ModelProfile(
+                profile_id=model_id,
+                base_model=BaseModelRef(identity=model_id, backend=backend),
+                compatibility={"endpoint": endpoint} if endpoint else {},
+            )
+            self.register(profile)
+        return self.list_profiles()
 
     # -- validation ------------------------------------------------------
 

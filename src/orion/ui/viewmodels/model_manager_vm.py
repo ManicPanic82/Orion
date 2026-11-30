@@ -22,4 +22,7 @@ class ModelManagerViewModel:
         return self._manager.status
 
     def profiles(self) -> list[ModelProfile]:
+        discover = getattr(self._manager, "discover_profiles", None)
+        if callable(discover):
+            return discover()
         return self._manager.list_profiles()

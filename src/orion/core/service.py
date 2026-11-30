@@ -8,6 +8,7 @@ permission gateway, model manager, experience recorder, and learning manager.
 from __future__ import annotations
 
 import threading
+from contextlib import suppress
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -225,16 +226,16 @@ class OrionCore:
         model_startup_error: str | None = None
         if services.model_manager.is_mock:
             register_mock_model_profile(services.model_manager)
-        elif (
-            services.configured_model_profile is not None
-            and not services.model_manager.is_ready
-        ):
+        elif services.configured_model_profile is not None and not services.model_manager.is_ready:
             try:
                 services.model_manager.load_profile(services.configured_model_profile)
             except Exception as exc:
                 # Keep Core/API available in DEGRADED mode, but never hide a
                 # failed real-model startup behind a healthy-looking mock.
                 model_startup_error = str(exc)
+        with suppress(Exception):
+            services.model_manager.discover_profiles()
+
         self._health_monitor.register("model", services.model_manager.host.health_check)
         scheduler = getattr(services, "scheduler", None)
         if scheduler is not None:
