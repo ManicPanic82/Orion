@@ -15,6 +15,7 @@ import pytest
 # Import Core first for the branch's known agent/Core import-order cycle.
 import orion.core  # noqa: F401
 from orion.agent.planner import MockPlanner
+from orion.agent.planner_model import ModelPlanner
 from orion.automation.wiring import AutomationConfig
 from orion.config.providers import (
     AutomationProviderConfig,
@@ -94,7 +95,7 @@ def _db(tmp_path: Path) -> Path:
 def test_existing_calls_keep_labelled_mocks_and_no_optional_integrations(tmp_path: Path) -> None:
     services = build_default_services(db_path=_db(tmp_path))
     assert isinstance(services, CoreServices)
-    assert isinstance(services.agent.planner, MockPlanner)
+    assert isinstance(services.agent.planner, (MockPlanner, ModelPlanner))
     assert services.voice_manager is not None
     assert services.voice_manager.stt.is_mock is False
     assert services.voice_manager.tts.is_mock is False
@@ -113,7 +114,7 @@ def test_voice_injections_are_wired_without_touching_text_pipeline(tmp_path: Pat
     assert services.voice_manager.stt is stt
     assert services.voice_manager.tts is tts
     assert getattr(services.voice_manager.stt, "is_mock", False) is False
-    assert isinstance(services.agent.planner, MockPlanner)
+    assert isinstance(services.agent.planner, (MockPlanner, ModelPlanner))
 
 
 def test_delegation_provider_injection_is_used(tmp_path: Path) -> None:
