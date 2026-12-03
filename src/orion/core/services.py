@@ -395,11 +395,13 @@ def build_default_services(
         # GamingManager owns episode state; the injected session owns the real
         # selected-window capture/input boundary.
         gaming_manager.session = gaming_session
-    elif provider_config is not None and provider_config.gaming.is_configured():
+    else:
         from orion.gaming.adapters_real import RealWindowSession
         from orion.gaming.windows_adapter import WindowsWindowAdapter
 
-        selected = provider_config.gaming.label or provider_config.gaming.path
+        selected = ""
+        if provider_config is not None and provider_config.gaming.is_configured():
+            selected = provider_config.gaming.label or provider_config.gaming.path
         gaming_session = RealWindowSession(
             os_adapter=WindowsWindowAdapter(), selected_window=selected
         )

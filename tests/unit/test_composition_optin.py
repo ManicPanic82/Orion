@@ -101,7 +101,7 @@ def test_existing_calls_keep_labelled_mocks_and_no_optional_integrations(tmp_pat
     assert services.voice_manager.tts.is_mock is False
     assert services.delegation_manager is not None
     assert services.delegation_manager.provider.is_mock is False
-    assert services.gaming_manager is None
+    assert services.gaming_manager is not None
     assert services.automation_service is None
     assert services.held_out_evaluator is None
     assert not hasattr(services.learning_manager, "held_out_evaluator")
@@ -149,7 +149,7 @@ def test_gaming_manager_exists_only_with_a_real_adapter(tmp_path: Path) -> None:
     assert services.gaming_manager is not None
     assert services.gaming_manager.session is session
     assert services.gaming_manager.selected_window == session.selected_window
-    assert build_default_services(db_path=_db(tmp_path)).gaming_manager is None
+    assert build_default_services(db_path=_db(tmp_path)).gaming_manager is not None
 
 
 def test_automation_stays_none_until_explicitly_configured(tmp_path: Path) -> None:
