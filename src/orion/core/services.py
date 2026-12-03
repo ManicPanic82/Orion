@@ -474,6 +474,9 @@ def build_default_services(
         # real evaluator so callers can find it, without fabricating results.
         learning_manager.held_out_evaluator = held_out_evaluator
     hardware_manager = HardwareManager()
+    # Voice requests enter the same durable objective pipeline as typed input.
+    voice_manager.message_callback = lambda text: agent.accept_objective(text)
+
     return CoreServices(
         permission_gateway=gateway,
         task_manager=task_manager,

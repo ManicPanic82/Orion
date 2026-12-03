@@ -8,6 +8,7 @@ a missing or unhealthy provider is reported as UNAVAILABLE with the reason.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -88,6 +89,36 @@ class VoiceViewModel:
     @property
     def is_connected(self) -> bool:
         return self._manager is not None
+
+    def start_push_to_talk(self) -> bool:
+        manager = self._manager
+        if manager is None:
+            return False
+        try:
+            return bool(manager.push_to_talk_start())
+        except Exception:
+            return False
+
+    def stop_push_to_talk(self) -> str | None:
+        manager = self._manager
+        if manager is None:
+            return None
+        try:
+            transcript = manager.push_to_talk_stop()
+            if transcript is None:
+                return None
+            text = _text(getattr(transcript, "text", ""), 2000)
+            manager.submit_transcription(transcript)
+            return text
+        except Exception:
+            return None
+
+    def stop_speaking(self) -> None:
+        manager = self._manager
+        if manager is None:
+            return
+        with contextlib.suppress(Exception):
+            manager.stop_speaking()
 
     def snapshot(self) -> VoiceSnapshot:
         if not self.is_connected:

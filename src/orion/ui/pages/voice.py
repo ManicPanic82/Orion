@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -74,14 +75,54 @@ class VoicePage(QWidget):
         self._providers_list = self._read_only_list(providers_card, "VoiceProvidersList")
         outer.addWidget(providers_card)
 
-        refresh_row = QHBoxLayout()
-        refresh_row.addStretch(1)
+        control_row = QHBoxLayout()
+        self._ptt_start = QPushButton("Start push-to-talk", self)
+        self._ptt_start.setObjectName("PushToTalkStart")
+        self._ptt_start.clicked.connect(self._start_ptt)
+        control_row.addWidget(self._ptt_start)
+        self._ptt_stop = QPushButton("Stop and submit", self)
+        self._ptt_stop.setObjectName("PushToTalkStop")
+        self._ptt_stop.clicked.connect(self._stop_ptt)
+        control_row.addWidget(self._ptt_stop)
+        self._stop_speech = QPushButton("Stop speaking", self)
+        self._stop_speech.setObjectName("StopSpeaking")
+        self._stop_speech.clicked.connect(self._stop_speech_clicked)
+        control_row.addWidget(self._stop_speech)
         self._refresh_button = QPushButton("Refresh", self)
         self._refresh_button.setObjectName("RefreshButton")
         self._refresh_button.clicked.connect(self.refresh)
-        refresh_row.addWidget(self._refresh_button, 0)
-        outer.addLayout(refresh_row)
+        control_row.addWidget(self._refresh_button, 0)
+        control_row.addStretch(1)
+        outer.addLayout(control_row)
 
+        self._voice_action = QLabel("No voice action yet.", self)
+        self._voice_action.setProperty("role", "muted")
+        self._voice_action.setWordWrap(True)
+        outer.addWidget(self._voice_action)
+
+        start_shortcut = QShortcut(QKeySequence("Ctrl+Shift+M"), self)
+        start_shortcut.activated.connect(self._start_ptt)
+        stop_shortcut = QShortcut(QKeySequence("Ctrl+Shift+T"), self)
+        stop_shortcut.activated.connect(self._stop_ptt)
+
+        self.refresh()
+
+    def _start_ptt(self) -> None:
+        ok = self._vm.start_push_to_talk()
+        self._voice_action.setText(
+            "Listening started." if ok else "Push-to-talk unavailable; check mic state."
+        )
+
+    def _stop_ptt(self) -> None:
+        text = self._vm.stop_push_to_talk()
+        self._voice_action.setText(
+            f"Transcript submitted: {text[:120]}" if text else "No transcript available."
+        )
+        self.refresh()
+
+    def _stop_speech_clicked(self) -> None:
+        self._vm.stop_speaking()
+        self._voice_action.setText("Speech interrupted.")
         self.refresh()
 
     # -- display -----------------------------------------------------------
