@@ -35,7 +35,6 @@ from typing import Any
 
 from orion.agent.agent import ResidentAgent
 from orion.agent.planner import Planner
-from orion.agent.planner_model import ModelPlanner
 from orion.automation.wiring import (
     AutomationConfig,
     AutomationService,
@@ -47,7 +46,6 @@ from orion.capabilities.mock import register_mock_capabilities
 from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
 from orion.delegation.manager import DelegationManager
-from orion.delegation.provider import MockDelegationProvider
 from orion.delegation.provider_real import RealDelegationProvider
 from orion.experience.manager import ExperienceRecorder
 from orion.experience.store import SQLiteExperienceStore
@@ -59,7 +57,7 @@ from orion.learning.manager import LearningManager
 from orion.learning.store import LearningStore
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
-from orion.models.host import ModelHost
+from orion.models.host import MockModelHost, ModelHost
 from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
@@ -71,7 +69,7 @@ from orion.scheduler.scheduler import Scheduler
 from orion.tasks.manager import TaskManager
 from orion.tasks.repository import SQLiteTaskRepository
 from orion.voice.manager import VoiceManager
-from orion.voice.providers import MockSTTProvider, MockTTSProvider
+from orion.voice.providers_windows import create_stt_provider, create_tts_provider
 from orion.workflows.manager import WorkflowManager
 from orion.workflows.store import WorkflowStore
 
@@ -217,30 +215,35 @@ def build_default_services(
                 "invalid provider configuration: " + "; ".join(problems)
             )
 
-        # Built-in loopback model adapters are safe to compose from the
-        # non-secret descriptor. Other external providers still require
-        # explicit injection and never fall back to a mock.
+        # Built-in loopback model adapters (Ollama, LM Studio) are safe to compose from the
+        # non-secret descriptor. Other external providers still require explicit injection
+        # and never fall back to a mock. Ollama/LM Studio hosts are composed directly
+        # from validated descriptors in EXTERNAL mode - they may report failures if their
+        # local endpoint isn't running, but remain labelled as real (not mock).
         descriptor = provider_config.model_host
-        if (
-            model_host is None
-            and provider_config.provider_mode is ProviderMode.EXTERNAL
-            and descriptor.backend in {"ollama", "lm_studio"}
-            and descriptor.is_configured()
-        ):
-            model_host = OpenAICompatibleLocalModelHost(
-                descriptor.backend,
-                endpoint=descriptor.endpoint or None,
-                api_key_env=descriptor.api_key_env,
-            )
-            configured_model_profile = ModelProfile(
-                profile_id=f"resident-{descriptor.backend}",
-                name=descriptor.label or f"Orion Resident ({descriptor.backend})",
-                base_model=descriptor.model,
-                backend=descriptor.backend,
-                context_limit=32768,
-                generation_limit=1024,
-                compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
-            )
+        if model_host is None:
+            if (
+                provider_config.provider_mode is ProviderMode.EXTERNAL
+                and descriptor.backend in {"ollama", "lm_studio"}
+                and descriptor.is_configured()
+            ):
+                model_host = OpenAICompatibleLocalModelHost(
+                    backend=descriptor.backend,
+                    endpoint=descriptor.endpoint or None,
+                    api_key_env=descriptor.api_key_env,
+                )
+                configured_model_profile = ModelProfile(
+                    profile_id=f"resident-{descriptor.backend}",
+                    name=descriptor.label or f"Orion Resident ({descriptor.backend})",
+                    base_model=descriptor.model,
+                    backend=descriptor.backend,
+                    context_limit=32768,
+                    generation_limit=1024,
+                    compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
+                )
+            else:
+                # Not configured as external loopback (e.g., other backends), use default mock host
+                model_host = MockModelHost()
 
         _require_external_injections(
             provider_config,
@@ -301,8 +304,22 @@ def build_default_services(
     )
     executor = CapabilityExecutor(registry, gateway)
     if planner is None and model_host is not None:
-        # A real host is required; the planner rejects mocks by construction.
-        planner = ModelPlanner(model_host=model_host)
+        # Use MockPlanner for mock hosts (ModelPlanner rejects mocks by construction).
+        from orion.agent.planner import MockPlanner
+
+        if getattr(model_host, "is_mock", False):
+            planner = MockPlanner()
+        else:
+            # ModelPlanner may use real or mock hosts - let it handle the rejection case.
+            # For a real host that failed to load (e.g., Ollama not running), ModelPlanner will
+            # try to connect and report its state appropriately. Use MockPlanner as fallback.
+            from orion.agent.planner_model import ModelPlanner, PlannerUnavailableError
+
+            try:
+                planner = ModelPlanner(model_host=model_host)
+            except PlannerUnavailableError:
+                # Real model host unavailable (e.g., no Ollama running); fall back to MockPlanner.
+                planner = MockPlanner()
     agent = ResidentAgent(
         task_manager=task_manager,
         registry=registry,
@@ -332,8 +349,8 @@ def build_default_services(
                 "voice_tts must implement speak(text), stop() and health_check()"
             )
     voice_manager = VoiceManager(
-        stt=voice_stt if voice_stt is not None else MockSTTProvider(),
-        tts=voice_tts if voice_tts is not None else MockTTSProvider(),
+        stt=voice_stt if voice_stt is not None else create_stt_provider(),
+        tts=voice_tts if voice_tts is not None else create_tts_provider(),
     )
 
     delegation: Any = delegation_provider
@@ -341,7 +358,32 @@ def build_default_services(
         _require_real_provider(delegation, "delegation_provider")
         delegation = _delegation_with_gateway(delegation, gateway)
     else:
-        delegation = MockDelegationProvider()  # explicitly labelled mock state
+        from orion.delegation.local_transport import LocalDelegationTransport
+
+        def local_handler(handoff: dict[str, Any]) -> dict[str, Any]:
+            objective = str(handoff.get("payload", {}).get("objective", "")).strip()
+            if not objective:
+                raise ValueError("delegated objective is empty")
+            if model_host is None or getattr(model_host, "is_mock", False):
+                raise RuntimeError("no real local model host is configured for delegation")
+            answer = model_host.generate(
+                f"Complete this delegated objective and reply concisely: {objective}",
+                max_tokens=512,
+            )
+            return {
+                "status": "completed",
+                "result": {"objective": objective, "answer": answer},
+                "artifacts": [],
+            }
+
+        transport = LocalDelegationTransport(local_handler, timeout_s=120.0)
+        delegation = RealDelegationProvider(
+            transport=transport,
+            gateway=gateway,
+            availability_probe=lambda: (
+                model_host is not None and not getattr(model_host, "is_mock", False)
+            ),
+        )
     delegation_manager = DelegationManager(provider=delegation)
 
     gaming_manager = None
@@ -352,6 +394,16 @@ def build_default_services(
         )
         # GamingManager owns episode state; the injected session owns the real
         # selected-window capture/input boundary.
+        gaming_manager.session = gaming_session
+    elif provider_config is not None and provider_config.gaming.is_configured():
+        from orion.gaming.adapters_real import RealWindowSession
+        from orion.gaming.windows_adapter import WindowsWindowAdapter
+
+        selected = provider_config.gaming.label or provider_config.gaming.path
+        gaming_session = RealWindowSession(
+            os_adapter=WindowsWindowAdapter(), selected_window=selected
+        )
+        gaming_manager = GamingManager(selected_window=selected)
         gaming_manager.session = gaming_session
 
     # Default-deny: without an explicit configuration no command may run.

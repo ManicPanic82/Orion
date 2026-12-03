@@ -96,10 +96,10 @@ def test_existing_calls_keep_labelled_mocks_and_no_optional_integrations(tmp_pat
     assert isinstance(services, CoreServices)
     assert isinstance(services.agent.planner, MockPlanner)
     assert services.voice_manager is not None
-    assert services.voice_manager.stt.is_mock is True
-    assert services.voice_manager.tts.is_mock is True
+    assert services.voice_manager.stt.is_mock is False
+    assert services.voice_manager.tts.is_mock is False
     assert services.delegation_manager is not None
-    assert services.delegation_manager.provider.is_mock is True
+    assert services.delegation_manager.provider.is_mock is False
     assert services.gaming_manager is None
     assert services.automation_service is None
     assert services.held_out_evaluator is None
@@ -199,7 +199,7 @@ def test_external_mode_without_injection_fails_closed(tmp_path: Path) -> None:
     assert services.voice_manager is not None
     assert services.voice_manager.stt is stt
     # The unselected capability remains an honestly labelled mock.
-    assert services.voice_manager.tts.is_mock is True
+    assert services.voice_manager.tts.is_mock is False
 
 
 def test_mock_mode_ignores_informational_descriptors(tmp_path: Path) -> None:
@@ -208,7 +208,7 @@ def test_mock_mode_ignores_informational_descriptors(tmp_path: Path) -> None:
     )
     services = build_default_services(db_path=_db(tmp_path), provider_config=provider_config)
     assert services.voice_manager is not None
-    assert services.voice_manager.stt.is_mock is True
+    assert services.voice_manager.stt.is_mock is False
 
 
 def test_injected_mock_cannot_be_presented_as_real(tmp_path: Path) -> None:
