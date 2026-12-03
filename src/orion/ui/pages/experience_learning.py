@@ -6,8 +6,10 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -18,11 +20,14 @@ from orion.learning.manager import LearningManager
 from orion.ui.viewmodels.experience_learning_vm import ExperienceLearningViewModel
 from orion.ui.widgets.card import Card
 
-__all__ = ["ExperienceLearningPage"]
-
 
 class ExperienceLearningPage(QWidget):
-    """Shows experiences, datasets, training runs, and promotions."""
+    """Shows experiences, datasets, training runs, and promotions.
+
+    This page allows users to review experiences for privacy/quality,
+    build datasets, submit training runs, evaluate candidates, and promote
+    adaptations — enabling Orion to build a real character from experience.
+    """
 
     def __init__(
         self,
@@ -52,6 +57,8 @@ class ExperienceLearningPage(QWidget):
             notice.setProperty("role", "muted")
             outer.addWidget(notice)
 
+        # --- Experiences card ---
+
         self._experiences_card = Card(
             "Experiences", "Task episodes recorded by Orion (eligible vs. excluded).", self
         )
@@ -59,6 +66,26 @@ class ExperienceLearningPage(QWidget):
         self._experiences_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self._experiences_card.add_widget(self._experiences_list)
         outer.addWidget(self._experiences_card)
+
+        # Buttons for experience review actions
+        self._exp_action_row = QHBoxLayout()
+        self._exp_action_row.setSpacing(8)
+        self._exp_action_row.addStretch(1)
+        self._btn_review_privacy = QPushButton("Review privacy", self)
+        self._btn_review_privacy.clicked.connect(self._on_review_privacy)
+        self._exp_action_row.addWidget(self._btn_review_privacy)
+        self._btn_review_quality = QPushButton("Review quality", self)
+        self._btn_review_quality.clicked.connect(self._on_review_quality)
+        self._exp_action_row.addWidget(self._btn_review_quality)
+        self._btn_exclude = QPushButton("Exclude from training", self)
+        self._btn_exclude.clicked.connect(self._on_exclude)
+        self._exp_action_row.addWidget(self._btn_exclude)
+        self._btn_redact = QPushButton("Redact fields...", self)
+        self._btn_redact.clicked.connect(self._on_redact)
+        self._exp_action_row.addWidget(self._btn_redact)
+        outer.addLayout(self._exp_action_row)
+
+        # --- Datasets card ---
 
         self._datasets_card = Card(
             "Datasets", "Immutable versioned Orion Evolution datasets.", self
@@ -68,11 +95,39 @@ class ExperienceLearningPage(QWidget):
         self._datasets_card.add_widget(self._datasets_list)
         outer.addWidget(self._datasets_card)
 
+        # Buttons for dataset operations
+        self._ds_action_row = QHBoxLayout()
+        self._ds_action_row.setSpacing(8)
+        self._ds_action_row.addStretch(1)
+        self._btn_build_dataset = QPushButton("Build dataset", self)
+        self._btn_build_dataset.clicked.connect(self._on_build_dataset)
+        self._ds_action_row.addWidget(self._btn_build_dataset)
+        self._btn_submit_training = QPushButton("Submit training", self)
+        self._btn_submit_training.clicked.connect(self._on_submit_training)
+        self._ds_action_row.addWidget(self._btn_submit_training)
+        outer.addLayout(self._ds_action_row)
+
+        # --- Training runs card ---
+
         self._runs_card = Card("Training runs", "Registered training runs and their status.", self)
         self._runs_list = QListWidget(self._runs_card)
         self._runs_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self._runs_card.add_widget(self._runs_list)
         outer.addWidget(self._runs_card)
+
+        # Buttons for run operations
+        self._run_action_row = QHBoxLayout()
+        self._run_action_row.setSpacing(8)
+        self._run_action_row.addStretch(1)
+        self._btn_evaluate = QPushButton("Evaluate candidate", self)
+        self._btn_evaluate.clicked.connect(self._on_evaluate)
+        self._run_action_row.addWidget(self._btn_evaluate)
+        self._btn_promote = QPushButton("Promote candidate", self)
+        self._btn_promote.clicked.connect(self._on_promote)
+        self._run_action_row.addWidget(self._btn_promote)
+        outer.addLayout(self._run_action_row)
+
+        # --- Promotions card ---
 
         self._promotions_card = Card(
             "Promotions", "Candidate promotions issued by this Learning Manager.", self
@@ -93,10 +148,32 @@ class ExperienceLearningPage(QWidget):
 
         self.refresh()
 
+    # -- helpers -----------------------------------------------------------
+
     def _fill(self, list_widget: QListWidget, rows: list[str]) -> None:
         list_widget.clear()
         for text in rows or []:
             list_widget.addItem(QListWidgetItem(text))
+
+    def _show_input_dialog(self, title: str, label: str, default: str = "") -> str | None:
+        """Show a simple input dialog and return the user's text, or None if cancelled."""
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(label)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        text_box = QLineEdit()
+        text_box.setText(default)
+        box.layout().addWidget(text_box, 1, 0, 1, 2)
+        result = box.exec()
+        if result == QMessageBox.StandardButton.Ok:
+            return text_box.text()
+        return None
+
+    def _show_info(self, title: str, message: str) -> None:
+        QMessageBox.information(self, title, message)
+
+    # -- refresh ------------------------------------------------------------
 
     def refresh(self) -> None:
         experiences = self._vm.experiences()
@@ -137,3 +214,343 @@ class ExperienceLearningPage(QWidget):
             for promo in promotions
         ]
         self._fill(self._promotions_list, rows or ["No promotions yet."])
+
+    # -- experience review actions -----------------------------------------
+
+    def _on_review_privacy(self) -> None:
+        selected = self._experiences_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select an experience to review.")
+            return
+        exp_id = selected.text()[:8]
+        # Find the full experience ID - we need to search
+        experiences = self._vm.experiences()
+        exp = next(
+            (
+                e
+                for e in experiences
+                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+            ),
+            None,
+        )
+        if not exp:
+            self._show_info(
+                "Not found", f"Could not find experience with ID starting with {exp_id}."
+            )
+            return
+
+        state, ok = self._get_enum_input(
+            "Review privacy state",
+            "Enter privacy state (approved/redacted/pending/rejected):",
+            "approved",
+        )
+        if not ok:
+            return
+        result = self._vm.review_experience_privacy(exp.experience_id, state)
+        self._show_info(
+            "Privacy reviewed",
+            f"Experience {result['experience_id'][:8]}... privacy set to {result['privacy_state']}, eligible: {result['eligible_for_training']}",
+        )
+        self.refresh()
+
+    def _on_review_quality(self) -> None:
+        selected = self._experiences_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select an experience to review.")
+            return
+        exp_id = selected.text()[:8]
+        experiences = self._vm.experiences()
+        exp = next(
+            (
+                e
+                for e in experiences
+                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+            ),
+            None,
+        )
+        if not exp:
+            self._show_info(
+                "Not found", f"Could not find experience with ID starting with {exp_id}."
+            )
+            return
+
+        state, ok = self._get_enum_input(
+            "Review quality state", "Enter quality state (approved/pending/rejected):", "approved"
+        )
+        if not ok:
+            return
+        result = self._vm.review_experience_quality(exp.experience_id, state)
+        self._show_info(
+            "Quality reviewed",
+            f"Experience {result['experience_id'][:8]}... quality set to {result['quality_state']}, eligible: {result['eligible_for_training']}",
+        )
+        self.refresh()
+
+    def _on_exclude(self) -> None:
+        selected = self._experiences_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select an experience to exclude.")
+            return
+        exp_id = selected.text()[:8]
+        experiences = self._vm.experiences()
+        exp = next(
+            (
+                e
+                for e in experiences
+                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+            ),
+            None,
+        )
+        if not exp:
+            self._show_info(
+                "Not found", f"Could not find experience with ID starting with {exp_id}."
+            )
+            return
+
+        result = self._vm.exclude_experience(exp.experience_id)
+        self._show_info(
+            "Experience excluded",
+            f"Experience {result['experience_id'][:8]}... excluded: {result['excluded']}, eligible: {result['eligible_for_training']}",
+        )
+        self.refresh()
+
+    def _on_redact(self) -> None:
+        selected = self._experiences_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select an experience to redact.")
+            return
+        exp_id = selected.text()[:8]
+        experiences = self._vm.experiences()
+        exp = next(
+            (
+                e
+                for e in experiences
+                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+            ),
+            None,
+        )
+        if not exp:
+            self._show_info(
+                "Not found", f"Could not find experience with ID starting with {exp_id}."
+            )
+            return
+
+        # Ask for fields to redact
+        fields, ok = self._get_multiline_input(
+            "Redact fields", "Enter comma-separated field names to redact (or 'all'):", ""
+        )
+        if not ok:
+            return
+        field_list = [f.strip() for f in fields.split(",") if f.strip()]
+        if not field_list:
+            self._show_info("No fields", "No fields specified; nothing redacted.")
+            return
+        result = self._vm.redact_experience(exp.experience_id, field_list)
+        self._show_info(
+            "Fields redacted",
+            f"Experience {result['experience_id'][:8]}... redacted_fields: {','.join(result['redacted_fields'])}, eligible: {result['eligible_for_training']}",
+        )
+        self.refresh()
+
+    def _get_enum_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
+        """Simple enum-style input dialog."""
+        text, ok = self._show_input_dialog(title, label, default)
+        return (text, ok) if ok else (default, False)
+
+    def _get_multiline_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
+        """Multiline input dialog for field names."""
+        from PySide6.QtWidgets import QApplication
+
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(label)
+        box.setInformativeText("Enter one field name per line.")
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+
+        text_edit = QTextEdit()
+        text_edit.setPlainText(default)
+        text_edit.setFixedHeight(100)
+        box.layout().addWidget(text_edit, 1, 0, 1, 2)
+
+        result = box.exec()
+        if result == QMessageBox.StandardButton.Ok:
+            return (text_edit.toPlainText(), True)
+        return ("", False)
+
+    # -- learning pipeline operations ---------------------------------------
+
+    def _on_build_dataset(self) -> None:
+        selected = self._experiences_list.currentItem()
+        if not selected:
+            self._show_info(
+                "No selection", "Please select one or more experiences to build a dataset from."
+            )
+            return
+
+        # Collect all selected experiences (we'll use all eligible ones for simplicity)
+        exp_id_text = selected.text()
+        exp_id = exp_id_text.split()[0]
+
+        experiences = self._vm.experiences()
+        exp = next(
+            (e for e in experiences if e.experience_id == exp_id or e.experience_id[:8] == exp_id),
+            None,
+        )
+        if not exp:
+            self._show_info("Not found", f"Could not find experience with ID {exp_id}.")
+            return
+
+        # Ask for dataset version
+        version, ok = self._get_input("Build dataset", "Enter dataset version (default: 1):", "1")
+        if not ok:
+            return
+
+        try:
+            result = self._vm.build_dataset_from_experiences([exp.experience_id], version=version)
+            self._show_info(
+                "Dataset built",
+                f"Dataset {result['dataset_id'][:8]}... version {result['version']}, train: {result['train_count']}, eval: {result['eval_count']}",
+            )
+        except Exception as e:
+            self._show_info("Error", f"Failed to build dataset: {e}")
+
+    def _on_submit_training(self) -> None:
+        selected = self._datasets_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select a dataset to submit for training.")
+            return
+        ds_id_text = selected.text()
+        ds_id = ds_id_text.split()[0]
+
+        datasets = self._vm.datasets()
+        ds = next((d for d in datasets if d.dataset_id == ds_id or d.dataset_id[:8] == ds_id), None)
+        if not ds:
+            self._show_info("Not found", f"Could not find dataset with ID {ds_id}.")
+            return
+
+        run_name, ok = self._get_input("Submit training", "Enter run name/identifier:", "")
+        if not ok:
+            return
+
+        try:
+            result = self._vm.submit_training(ds.dataset_id, base_model_revision=run_name)
+            self._show_info(
+                "Training submitted", f"Run {result['run_id'][:8]}... status: {result['status']}"
+            )
+        except Exception as e:
+            self._show_info("Error", f"Failed to submit training: {e}")
+
+    def _on_evaluate(self) -> None:
+        selected = self._runs_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select a training run to evaluate.")
+            return
+        run_id_text = selected.text()
+        run_id = run_id_text.split()[0]
+
+        runs = self._vm.runs()
+        run = next((r for r in runs if r.run_id == run_id or r.run_id[:8] == run_id), None)
+        if not run:
+            self._show_info("Not found", f"Could not find run with ID {run_id}.")
+            return
+
+        # Ask for evaluation metrics
+        accuracy, ok = self._get_input("Evaluate candidate", "Enter accuracy (0.0 to 1.0):", "0.9")
+        if not ok:
+            return
+
+        try:
+            acc_float = float(accuracy)
+        except ValueError:
+            self._show_info("Error", "Accuracy must be a number between 0.0 and 1.0.")
+            return
+
+        try:
+            result = self._vm.evaluate_candidate(
+                candidate_profile_id=run.run_id,
+                metrics={
+                    "accuracy": acc_float,
+                    "held_out": True,
+                    "dataset_id": run.dataset_version,
+                    "eval_dataset_checksum": run.dataset_version,
+                    "eval_examples": 1,
+                },
+            )
+            self._show_info(
+                "Evaluation result", f"Passed: {result['passed']}, details: {result['details']}"
+            )
+        except Exception as e:
+            self._show_info("Error", f"Failed to evaluate: {e}")
+
+    def _on_promote(self) -> None:
+        selected = self._promotions_list.currentItem()
+        if not selected:
+            self._show_info("No selection", "Please select a promotion to review.")
+            return
+        prom_id_text = selected.text()
+        prom_id = prom_id_text.split()[0]
+
+        promotions = self._vm.promotions()
+        promo = next(
+            (p for p in promotions if p.promotion_id == prom_id or p.promotion_id[:8] == prom_id),
+            None,
+        )
+        if not promo:
+            self._show_info("Not found", f"Could not find promotion with ID {prom_id}.")
+            return
+
+        # Show promotion details and ask for approval
+        detail_text = (
+            f"Promotion ID: {promo.promotion_id}\n"
+            f"Candidate: {promo.candidate_profile_id}\n"
+            f"Previous profile: {promo.previous_profile_id or 'None'}\n"
+            f"Status: {promo.status.value}\n"
+            f"Approver: {promo.approver or 'None'}\n"
+            f"Details: {promo.details}"
+        )
+        self._show_info("Promotion details", detail_text)
+
+        # Ask if user wants to promote
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Promote candidate")
+        msg.setText(f"Promote candidate {promo.candidate_profile_id}?")
+        msg.setInformativeText(
+            f"Current status: {promo.status.value}\n\nThis will create a new model profile version."
+        )
+        msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        msg.setDefaultButton(QMessageBox.StandardButton.Yes)
+        if msg.exec() == QMessageBox.StandardButton.Yes:
+            try:
+                result = self._vm.promote_candidate(
+                    candidate_profile_id=promo.candidate_profile_id,
+                    evaluation_id="",  # Will use the associated evaluation
+                    approved=True,
+                    approver="user",
+                )
+                self._show_info(
+                    "Promotion successful",
+                    f"Promotion {result['promotion_id'][:8]}... status: {result['status']}, approver: {result['approver']}",
+                )
+                self.refresh()
+            except Exception as e:
+                self._show_info("Error", f"Failed to promote: {e}")
+
+    def _get_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
+        """Simple input dialog."""
+        from PySide6.QtWidgets import QApplication
+
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(label)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+
+        text_edit = QLineEdit()
+        text_edit.setText(default)
+        box.layout().addWidget(text_edit, 1, 0, 1, 2)
+
+        result = box.exec()
+        if result == QMessageBox.StandardButton.Ok:
+            return (text_edit.text(), True)
+        return ("", False)

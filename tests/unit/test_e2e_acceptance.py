@@ -72,7 +72,7 @@ def test_permissions_ux_flow_via_gateway(tmp_path: Path) -> None:
 def test_permissions_executor_flow_e2e(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
     executor = CapabilityExecutor(services.capability_registry, services.permission_gateway)
-    step = TaskStep(capability_id="write_file", input={"path": "C:/vault/item.txt"})
+    step = TaskStep(capability_id="write_file", input={"path": f"orion-e2e-{time.time_ns()}.txt", "content": "e2e"})
 
     # write_file is risk=HIGH and requires the files.write scope: denied by
     # default with no grants.

@@ -252,20 +252,28 @@ def test_model_manager_accepts_real_host_behind_existing_protocol() -> None:
 
 
 def test_voice_unavailable_defaults_fail_clearly() -> None:
-    stt = RealSTTProvider()
-    tts = RealTTSProvider()
-    assert stt.is_available is False
-    assert tts.is_available is False
-    assert "whisper" in stt.missing_modules
-    assert "pyttsx3" in tts.missing_modules
-    assert stt.mic_state is MicState.DISABLED
-    with pytest.raises(VoiceProviderUnavailableError) as exc:
-        stt.transcribe(b"audio")
-    assert exc.value.error_code == "voice_provider_unavailable"
-    with pytest.raises(VoiceProviderUnavailableError):
-        tts.speak("hello")
-    assert stt.health_check() is False
-    assert tts.health_check() is False
+    import unittest.mock as mock
+
+    # Patch importlib.util.find_spec to control module availability
+    # ensuring tests are not dependent on system packages being installed
+    with mock.patch(
+        "importlib.util.find_spec",
+        side_effect=lambda x: None if x in ("whisper", "pyttsx3") else None,
+    ):
+        stt = RealSTTProvider()
+        tts = RealTTSProvider()
+        assert stt.is_available is False
+        assert tts.is_available is False
+        assert "whisper" in stt.missing_modules
+        assert "pyttsx3" in tts.missing_modules
+        assert stt.mic_state is MicState.DISABLED
+        with pytest.raises(VoiceProviderUnavailableError) as exc:
+            stt.transcribe(b"audio")
+        assert exc.value.error_code == "voice_provider_unavailable"
+        with pytest.raises(VoiceProviderUnavailableError):
+            tts.speak("hello")
+        assert stt.health_check() is False
+        assert tts.health_check() is False
 
 
 def test_voice_capture_is_off_until_explicitly_started() -> None:
@@ -532,9 +540,16 @@ def _window_session(adapter: FakeOSAdapter) -> RealWindowSession:
 
 
 def test_gaming_unavailable_fails_clearly() -> None:
-    session = RealWindowSession(selected_window="Game.exe")
-    assert session.is_available is False
-    assert "mss" in session.missing_modules
+    import unittest.mock as mock
+
+    # Patch importlib.util.find_spec to control module availability
+    # ensuring tests are not dependent on system packages being installed
+    with mock.patch(
+        "importlib.util.find_spec", side_effect=lambda x: None if x in ("mss", "win32gui") else None
+    ):
+        session = RealWindowSession(selected_window="Game.exe")
+        assert session.is_available is False
+        assert "mss" in session.missing_modules
     with pytest.raises(GamingUnavailableError) as exc:
         session.start()
     assert exc.value.error_code == "gaming_unavailable"

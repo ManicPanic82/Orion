@@ -19,6 +19,7 @@ from orion.gaming.models import (
     GamingEpisode,
     VisualObservation,
 )
+from orion.gaming.windows_adapter import WindowsWindowAdapter
 
 __all__ = [
     "ActionType",
@@ -36,6 +37,7 @@ __all__ = [
     "RealWindowSession",
     "WindowOSAdapter",
     "WindowScopeError",
+    "WindowsWindowAdapter",
 ]
 # Aliases
 VisualInteractionManager = GamingManager

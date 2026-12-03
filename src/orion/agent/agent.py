@@ -632,12 +632,41 @@ class ResidentAgent:
             for s in task.steps
             if s.state is TaskStepState.COMPLETED and s.completed_steps_persisted
         )
+        # Evidence is only claimed when a handler returned an output that the
+        # executor validated against the capability's declared output contract.
+        # A bare "success" from a handler with no output schema is explicitly
+        # reported as verification-unavailable, never as verified.
+        evidence = [
+            obs.get("output")
+            for obs in observations
+            if obs.get("success") and obs.get("verified") and obs.get("output") is not None
+        ]
         if all(obs.get("success") for obs in observations) and len(
             observations
         ) + pre_completed >= len(task.steps):
+            if observations and len(evidence) == len(observations):
+                return VerificationResult(
+                    success=True,
+                    outcome="verified",
+                    details="all steps succeeded; outputs validated against declared contracts",
+                    evidence=evidence,
+                )
+            if evidence:
+                return VerificationResult(
+                    success=True,
+                    outcome="verified_partial",
+                    details="all steps succeeded; some outputs validated against contracts",
+                    evidence=evidence,
+                )
             return VerificationResult(
-                success=True, outcome="success", details="all steps succeeded"
+                success=True,
+                outcome="success",
+                details=(
+                    "all steps succeeded; verification unavailable (no declared output contracts)"
+                ),
             )
         if any(obs.get("success") for obs in observations):
-            return VerificationResult(success=False, outcome="partial", details="some steps failed")
+            return VerificationResult(
+                success=False, outcome="partial", details="some steps failed", evidence=evidence
+            )
         return VerificationResult(success=False, outcome="failure", details="all steps failed")

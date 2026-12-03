@@ -485,3 +485,62 @@ Exit criteria:
 - No delete, rename, arbitrary patch, shell, or unrestricted launch capability is introduced.
 
 **Implementation status (2026-11-27):** complete for the stated vertical slice. The three write capabilities and plan-bound previews/digests are wired through Phase 16 approval and embedded/remote Core task views. Focused cross-layer tests passed (55); the full suite passed (790); repository Ruff and compile checks passed; offscreen Command Centre launch and Qt review-preview coverage passed; the isolated real-write smoke created, replaced and created a directory through separately reviewed tasks and verified the recovery backup; `git diff --check` passed. Windows replacement uses `ReplaceFileW` to preserve the prior file atomically. In-process replacements serialize; a narrow race with a separate OS process between the final digest check and replacement remains documented in ADR-019.
+
+## Roadmap reconciliation (2026-12-01)
+
+**Phase count correction:** the roadmap contains **19 phases, numbered 0–18**, not
+17. Phase 0 is the architecture baseline (documentation only). Phases 16–18 were
+appended after the original 0–15 set, which is why transitional reports cited a
+smaller denominator. "9/17" figures in earlier reports are superseded by the
+evidence-based status below; completion percentages must use 19 as the
+denominator, or 18 if the documentation-only Phase 0 is excluded.
+
+**Evidence-based status categories** (a class, protocol, schema or UI placeholder
+does not by itself constitute completion):
+
+- Fully implemented and tested: **Phases 0, 1, 3, 4, 5, 6, 10, 12 (contract),
+  13, 16, 17, 18** — 12 phases. (Phase 12's provider/manager/verifier and its
+  gateway contract are implemented and unit-tested; only a *real external
+  transport* is absent.)
+- Implemented and unit-tested, not runtime-validated: **Phases 7, 8, 11** —
+  durable experience capture, learning pipeline and project intelligence exist
+  with tests but no broader platform validation.
+- Implemented but awaiting real infrastructure: **Phase 9** (voice providers are
+  real adapters with injected callables; Whisper and pyttsx3 are installed; no
+  persistent microphone/audio engine is wired), **Phase 14** (`RealWindowSession`
+  + `WindowOSAdapter` protocol are implemented and unit-tested; no live selected-
+  window capture adapter is configured), **Phase 15** (see below).
+- Hardware-validated (partial): **Phase 15** — the GTX 1660 was genuinely
+  identified and benchmarked through Ollama on 2026-12-01 (one 48-token,
+  1-warm-up/3-measured-run workload; ~31 tokens/s, 5660 MiB peak VRAM, 89 %
+  peak GPU utilisation, 59 °C, 75 W). See `PHASE15_GTX1660_VALIDATION.md`.
+  Long-duration stability, peak RAM, training connector and GTX 980 Maxwell
+  compatibility remain **unvalidated**; those fields stay `unvalidated` in the
+  capability report because that report is observation-only.
+
+No phase is claimed complete merely because a UI or protocol exists. External
+transport (Phase 12) and a configured OS adapter (Phase 14) remain genuine
+external-infrastructure dependencies for their *live* exit criteria.
+
+**Operational maturation (2026-12-01, second pass):**
+
+- Evidence-based verification: capabilities may declare an `output_schema`;
+  the executor now validates real handler output against it and refuses to
+  report a malformed result as verified success. The default verifier records
+  concrete evidence and explicitly distinguishes `verified`, `verified_partial`
+  and "verification unavailable (no declared output contracts)". The seven
+  real filesystem capabilities declare output contracts.
+- Phase 14: a **concrete** `WindowsWindowAdapter` now implements
+  `WindowOSAdapter` with win32gui/mss (selected-window rect only, foreground
+  re-check, hidden/minimized/vanished handling, key release on cancel, `mss`
+  context cleanup). It is injectable and tested with fake Windows modules,
+  including an end-to-end run through `RealWindowSession`. It is still not
+  claimed as live-runtime validated against a real game.
+- Phase 12: a **concrete** `LocalDelegationTransport` implements the transport
+  contract with an in-process bounded, cancellable task lifecycle, request and
+  artifact validation, inherited-permission default-deny, duplicate-submit
+  idempotency, timeout honesty and an audit trail. It is not a network service
+  and never widens the PermissionGateway's authority.
+- Voice remains genuinely blocked on an audio-capture library (`sounddevice` /
+  `pyaudio` are not installed) and a physical microphone; no large model or
+  unnecessary dependency was installed.

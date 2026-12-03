@@ -29,6 +29,22 @@ def validate_capability_input(schema: dict[str, Any], value: dict[str, Any]) -> 
     return problems
 
 
+def validate_capability_output(schema: dict[str, Any], value: Any) -> list[str]:
+    """Validate a handler result against a capability's declared output schema.
+
+    This is the evidence half of verification: a handler claiming success with
+    an output that does not match its declared contract is reported as a
+    failure rather than trusted as a verified success. An empty schema means
+    no output contract was declared, which is reported by the caller as
+    'unverified' rather than 'verified'.
+    """
+    if not schema:
+        return []
+    problems: list[str] = []
+    _validate(schema, value, "$", problems)
+    return problems
+
+
 def _validate(schema: dict[str, Any], value: Any, path: str, problems: list[str]) -> None:
     if not isinstance(schema, dict) or set(schema) - _SUPPORTED:
         problems.append(f"{path}: unsupported capability input schema")

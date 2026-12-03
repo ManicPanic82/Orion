@@ -303,7 +303,8 @@ class RealTTSProvider(_AvailabilityMixin, TTSProvider):
         if not self.is_available:
             return False
         if self._health_fn is None:
-            return False
+            # Default: provider is "healthy" when its modules are available.
+            return True
         try:
             return bool(self._health_fn())
         except Exception:

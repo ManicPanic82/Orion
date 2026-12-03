@@ -10,8 +10,12 @@ from orion.models.host import MockModelHost, RuntimeDescription
 from orion.models.profile import ModelProfile
 
 
-def test_core_starts_into_ready_state_and_serves_the_api() -> None:
-    core = OrionCore(version="0.1.0", token="token", host="127.0.0.1", port=0)
+def test_core_starts_into_ready_state_and_serves_the_api(tmp_path) -> None:
+    # Inject clean mock services so the lifecycle contract is tested against a
+    # known offline/mock configuration rather than a machine's persisted
+    # provider config (which may select an unreachable external model host).
+    services = build_default_services(db_path=tmp_path / "orion.db")
+    core = OrionCore(version="0.1.0", token="token", host="127.0.0.1", port=0, services=services)
 
     status = core.start()
 
@@ -24,8 +28,8 @@ def test_core_starts_into_ready_state_and_serves_the_api() -> None:
     assert core.api.listening is True
 
 
-def test_core_started_event_reports_the_composed_model_and_planner() -> None:
-    core = OrionCore()
+def test_core_started_event_reports_the_composed_model_and_planner(tmp_path) -> None:
+    core = OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
     received = []
     core.events.subscribe(received.append)
 
@@ -83,8 +87,9 @@ def test_core_keeps_api_available_and_reports_real_model_startup_failure(tmp_pat
         core.stop()
 
 
-def test_core_health_snapshot_reflects_the_running_state() -> None:
-    core = OrionCore()
+def test_core_health_snapshot_reflects_the_running_state(tmp_path) -> None:
+    # Use an isolated mock configuration for a deterministic readiness contract.
+    core = OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
     core.start()
 
     snapshot = core.health()
@@ -97,6 +102,43 @@ def test_core_health_snapshot_reflects_the_running_state() -> None:
     assert snapshot.checks[0].name == "agent"
 
 
+def test_core_without_model_does_not_report_full_readiness(tmp_path) -> None:
+    """A real host that cannot load a profile must report DEGRADED, never READY.
+
+    This locks in the honest lifecycle contract discovered during the audit:
+    a Core with no operational model must not present full operational
+    readiness, even though its loopback API stays available.
+    """
+
+    class UnloadedRealHost(MockModelHost):
+        @property
+        def is_mock(self) -> bool:
+            return False
+
+        def describe_runtime(self) -> RuntimeDescription:
+            return RuntimeDescription(backend="ollama", mock=False)
+
+    services = build_default_services(db_path=tmp_path / "orion.db", model_host=UnloadedRealHost())
+    services.configured_model_profile = ModelProfile(
+        profile_id="resident-ollama", base_model="offline-model", backend="ollama"
+    )
+    core = OrionCore(services=services)
+
+    # No profile was loaded (no call to load_profile), so there is no ready model.
+    assert core.services.model_manager.is_ready is False
+    status = core.start()
+    try:
+        assert status.state is CoreLifecycleState.DEGRADED
+        assert status.api_listening is True  # API remains available in DEGRADED mode
+        snapshot = core.health()
+        assert snapshot.state is CoreLifecycleState.DEGRADED
+        assert snapshot.ok is False
+        model_check = next(check for check in snapshot.checks if check.name == "model")
+        assert model_check.status is HealthStatus.FAILED
+    finally:
+        core.stop()
+
+
 def test_core_stop_returns_to_stopped_state() -> None:
     core = OrionCore()
     core.start()
@@ -106,6 +148,34 @@ def test_core_stop_returns_to_stopped_state() -> None:
     assert status.state is CoreLifecycleState.STOPPED
     assert status.api_listening is False
     assert core.api.listening is False
+
+
+def test_core_restarts_after_stop_without_stale_api_socket(tmp_path) -> None:
+    """A stopped Core must be able to start again.
+
+    Regression: server_close() permanently releases the listening socket, so
+    reusing the old OrionApiServer crashed serve_forever in a background thread
+    (Invalid file descriptor: -1) and start() raised "did not enter serve loop".
+    """
+    import threading
+
+    core = OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
+    baseline_threads = threading.active_count()
+    first_port = None
+    for _cycle in range(5):
+        status = core.start()
+        assert status.state is CoreLifecycleState.READY
+        assert status.api_listening is True
+        assert core.api.listening is True
+        if first_port is None:
+            first_port = core.api.port
+        core.stop()
+        assert core.state is CoreLifecycleState.STOPPED
+        assert core.api.listening is False
+        # No worker or API threads accumulate across restart cycles.
+        assert threading.active_count() <= baseline_threads + 1
+    # The server instance is replaced on each start, never a closed socket.
+    assert core.api.is_closed is True
 
 
 def test_core_cannot_start_twice() -> None:

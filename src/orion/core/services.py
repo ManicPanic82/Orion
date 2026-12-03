@@ -42,7 +42,7 @@ from orion.automation.wiring import (
     create_automation_service,
 )
 from orion.capabilities.executor import CapabilityExecutor
-from orion.capabilities.mock import register_mock_capabilities
+from orion.capabilities.real import register_real_capabilities
 from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
 from orion.delegation.manager import DelegationManager
@@ -263,7 +263,10 @@ def build_default_services(
     task_manager = TaskManager(repository=SQLiteTaskRepository(db_path))
     experience_recorder = ExperienceRecorder(store=SQLiteExperienceStore(db_path))
     registry = CapabilityRegistry()
-    register_mock_capabilities(registry)
+    workspace_roots: tuple[str, ...] = ()
+    if provider_config is not None:
+        workspace_roots = tuple(str(root) for root in provider_config.filesystem.allowed_roots)
+    register_real_capabilities(registry, allowed_roots=workspace_roots)
     # Register workspace-scoped filesystem capabilities for provider-configured
     # roots. Preserves workspace confinement; no broader authorization grants.
     if provider_config is not None:

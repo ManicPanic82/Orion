@@ -141,12 +141,28 @@ class OrionApiServer(ThreadingHTTPServer):
     def listening(self) -> bool:
         return self._listening
 
+    @property
+    def is_closed(self) -> bool:
+        """Whether this server's listening socket has been permanently closed.
+
+        ``server_close()`` cannot be undone on the same instance. Callers that
+        restart a Core must construct a fresh server instead of reusing one
+        whose socket is closed, otherwise ``serve_forever`` crashes in its
+        background thread with an invalid file descriptor.
+        """
+        try:
+            return self.socket.fileno() < 0
+        except Exception:
+            return True
+
     def set_health(self, payload: dict[str, Any]) -> None:
         """Publish the latest health payload to every connected client."""
         self._health = payload
 
     def start(self) -> None:
         """Serve requests in a background thread until :meth:`stop`."""
+        if self.is_closed:
+            raise RuntimeError("Core API server socket is closed; construct a new server")
         self._serving.clear()
         self._listening = True
         self._thread = threading.Thread(
@@ -292,10 +308,14 @@ class _HealthHandler(BaseHTTPRequestHandler):
             )
             assert match is not None
             action = next(
-                name for name, regex in (
-                    ("run", _OBJECTIVE_RUN_RE), ("cancel", _OBJECTIVE_CANCEL_RE),
-                    ("approve", _OBJECTIVE_APPROVE_RE), ("reject", _OBJECTIVE_REJECT_RE),
-                ) if regex.fullmatch(path)
+                name
+                for name, regex in (
+                    ("run", _OBJECTIVE_RUN_RE),
+                    ("cancel", _OBJECTIVE_CANCEL_RE),
+                    ("approve", _OBJECTIVE_APPROVE_RE),
+                    ("reject", _OBJECTIVE_REJECT_RE),
+                )
+                if regex.fullmatch(path)
             )
             self._run_or_cancel(core, body, action, match.group(1))
         except ApiError as error:

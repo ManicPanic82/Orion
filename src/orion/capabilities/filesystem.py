@@ -28,6 +28,73 @@ MAX_SEARCH_FILES = 300
 MAX_SEARCH_DEPTH = 8
 MAX_SEARCH_RESULTS = 100
 MAX_SEARCH_BYTES = 10 * 1024 * 1024
+
+# Declared output contracts. These let the executor validate real handler
+# results before a task can claim verified success. `additionalProperties` is
+# allowed because cancelled operations legitimately return a reduced shape; the
+# always-present fields below are required and type-checked.
+_PATH_OUT = {"type": "string", "minLength": 0, "maxLength": MAX_PATH_CHARS}
+_LIST_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "entries": {"type": "array"},
+        "omitted": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "cancelled": {"type": "boolean"},
+    },
+    "required": ["entries"],
+    "additionalProperties": True,
+}
+_METADATA_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": _PATH_OUT,
+        "type": {"type": "string", "enum": ["file", "directory"]},
+        # size_bytes is deliberately not type-constrained: it is None for
+        # directories by design, and this validator has no union type.
+        "modified_utc": {"type": "string"},
+        "suffix": {"type": "string"},
+    },
+    "required": ["path", "type"],
+    "additionalProperties": True,
+}
+_READ_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": _PATH_OUT,
+        "content": {"type": "string", "maxLength": MAX_TEXT_CHARS + 1},
+        "bytes_read": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "redaction_applied": {"type": "boolean"},
+        "cancelled": {"type": "boolean"},
+    },
+    "required": ["path"],
+    "additionalProperties": True,
+}
+_SEARCH_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "matches": {"type": "array"},
+        "scanned_files": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+    },
+    "required": ["matches", "scanned_files"],
+    "additionalProperties": True,
+}
+_WRITE_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": _PATH_OUT,
+        "created": {"type": "boolean"},
+        "modified": {"type": "boolean"},
+        "bytes_written": {"type": "integer", "minimum": 0},
+        "recovery_status": {"type": "string"},
+        "recovery_path": {"type": "string"},
+        "cancelled": {"type": "boolean"},
+    },
+    "required": ["path"],
+    "additionalProperties": True,
+}
 _TEXT_SUFFIXES = frozenset(
     {
         ".txt", ".md", ".rst", ".py", ".json", ".yaml", ".yml", ".toml",
@@ -288,7 +355,7 @@ class WorkspaceCapabilities:
         )
         preview = "\n".join(list(diff)[:300])
         if len(preview) > 11000:
-            preview = preview[:11000] + "\n… preview truncated …"
+            preview = preview[:11000] + "\nâ€¦ preview truncated â€¦"
         return normalized, preview or f"No text changes proposed for {target.name}."
 
     def _prepare_create_directory(
@@ -594,18 +661,23 @@ class WorkspaceCapabilities:
         }
         registry.register(Capability(
             capability_id="fs.list_directory", name="List workspace directory",
-            description="List bounded names and metadata in an allowed Orion workspace directory.",
-            input_schema=path_schema, handler=self.list_directory, **common,
+            description=(
+                "List bounded names and metadata in an allowed Orion workspace directory."
+            ),
+            input_schema=path_schema, output_schema=_LIST_OUTPUT_SCHEMA,
+            handler=self.list_directory, **common,
         ))
         registry.register(Capability(
             capability_id="fs.file_metadata", name="Inspect workspace file metadata",
             description="Inspect metadata for one regular file or directory in a workspace.",
-            input_schema=path_schema, handler=self.file_metadata, **common,
+            input_schema=path_schema, output_schema=_METADATA_OUTPUT_SCHEMA,
+            handler=self.file_metadata, **common,
         ))
         registry.register(Capability(
             capability_id="fs.read_text", name="Read workspace text file",
             description="Read a bounded, supported text file under an allowed workspace.",
-            input_schema=path_schema, handler=self.read_text, **common,
+            input_schema=path_schema, output_schema=_READ_OUTPUT_SCHEMA,
+            handler=self.read_text, **common,
         ))
         search_schema = {
             "type": "object",
@@ -621,8 +693,11 @@ class WorkspaceCapabilities:
         }
         registry.register(Capability(
             capability_id="fs.search_text", name="Search workspace text",
-            description="Search a bounded number of supported text files in an allowed workspace.",
-            input_schema=search_schema, handler=self.search_text, **common,
+            description=(
+                "Search a bounded number of supported text files in an allowed workspace."
+            ),
+            input_schema=search_schema, output_schema=_SEARCH_OUTPUT_SCHEMA,
+            handler=self.search_text, **common,
         ))
         write_common = {
             "risk": RiskLevel.HIGH,
@@ -662,8 +737,11 @@ class WorkspaceCapabilities:
         registry.register(Capability(
             capability_id="fs.create_text_file", version="1",
             name="Create workspace text file",
-            description="Create a supported UTF-8 text file without overwriting an existing file.",
-            input_schema=create_schema, handler=self.create_text_file,
+            description=(
+                "Create a supported UTF-8 text file without overwriting an existing file."
+            ),
+            input_schema=create_schema, output_schema=_WRITE_OUTPUT_SCHEMA,
+            handler=self.create_text_file,
             plan_preparer=self._prepare_create_file, **write_common,
         ))
         registry.register(Capability(
@@ -671,14 +749,16 @@ class WorkspaceCapabilities:
             name="Replace workspace text file",
             description=("Replace a supported UTF-8 text file only if its reviewed content "
                          "digest is unchanged; a recovery backup is retained."),
-            input_schema=replace_schema, handler=self.replace_text_file,
+            input_schema=replace_schema, output_schema=_WRITE_OUTPUT_SCHEMA,
+            handler=self.replace_text_file,
             plan_preparer=self._prepare_replace_file, **write_common,
         ))
         registry.register(Capability(
             capability_id="fs.create_directory", version="1",
             name="Create workspace directory",
             description="Create one new directory under an existing allowed workspace parent.",
-            input_schema=directory_schema, handler=self.create_directory,
+            input_schema=directory_schema, output_schema=_WRITE_OUTPUT_SCHEMA,
+            handler=self.create_directory,
             plan_preparer=self._prepare_create_directory, **write_common,
         ))
 

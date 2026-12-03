@@ -10,7 +10,7 @@ from typing import Any
 
 from orion.capabilities.permissions import PermissionDecision, PermissionGateway
 from orion.capabilities.registry import CapabilityRegistry
-from orion.capabilities.validation import validate_capability_input
+from orion.capabilities.validation import validate_capability_input, validate_capability_output
 
 _RESOURCE_ARGUMENT_KEYS = frozenset(
     {
@@ -329,8 +329,12 @@ class CapabilityExecutor:
         record_execution("started")
         handler = capability.handler
         if handler is None:
-            record_execution("succeeded")
-            return {"success": True, "output": {"echo": getattr(step, "input", {})}, "error": None}
+            record_execution("failed", "handler_unavailable")
+            return {
+                "success": False,
+                "error": "capability handler not configured",
+                "error_code": "handler_unavailable",
+            }
 
         timeout_s = self._resolve_timeout(
             step, capability.timeout_s, self_authorizing=capability.self_authorizing
@@ -388,8 +392,28 @@ class CapabilityExecutor:
                 "error": "handler produced no result",
                 "error_code": "execution_failed",
             }
+        output = outcome["output"]
+        # Evidence-based verification: if the capability declares an output
+        # contract, validate the handler result before accepting success. A
+        # handler that claims success with a malformed output is a failure,
+        # never a verified success. Capabilities without a declared output
+        # schema remain successful but are reported as unverified downstream.
+        problems = validate_capability_output(capability.output_schema, output)
+        if problems:
+            record_execution("failed", "output_validation_failed")
+            return {
+                "success": False,
+                "error": "capability output failed validation: " + "; ".join(problems),
+                "error_code": "output_validation_failed",
+                "output": output,
+            }
         record_execution("succeeded")
-        return {"success": True, "output": outcome["output"], "error": None}
+        result: dict[str, Any] = {"success": True, "output": output, "error": None}
+        if capability.output_schema:
+            # Only claim verification when an output contract was declared and
+            # the result was validated against it.
+            result["verified"] = True
+        return result
 
     @staticmethod
     def _handler_kwargs(

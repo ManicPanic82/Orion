@@ -91,7 +91,12 @@ class OrionCore:
         if scheduler is not None:
             # Scheduler events belong to the Core stream, not a private one.
             scheduler.attach_events(self._events)
-        self._api = OrionApiServer((host, port), token=token, core=self)
+        # Keep the binding descriptor so a stopped Core can be restarted with
+        # a fresh server: server_close() permanently releases the socket and a
+        # reused instance crashes serve_forever with an invalid descriptor.
+        self._api_address = (host, port)
+        self._api_token = token
+        self._api = OrionApiServer(self._api_address, token=token, core=self)
         self._state = CoreLifecycleState.STOPPED
         self._status = OrionCoreStatus(
             state=self._state,
@@ -274,6 +279,8 @@ class OrionCore:
             CoreLifecycleState.READY if overall is HealthStatus.OK else CoreLifecycleState.DEGRADED
         )
 
+        if self._api.is_closed:
+            self._api = OrionApiServer(self._api_address, token=self._api_token, core=self)
         self._api.set_health(
             {
                 "status": overall.value,
@@ -582,5 +589,3 @@ class OrionCore:
 
     def objective_tasks_payload(self, objective_id: str) -> list[dict[str, Any]]:
         return [self.task_payload(task) for task in self.objective_tasks(objective_id)]
-
-

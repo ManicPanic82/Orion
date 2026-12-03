@@ -34,6 +34,10 @@ class StatusPill(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.set_tone(tone)
 
+    def set_text(self, text: str) -> None:
+        """Qt-style alias used by pages that manage status pills directly."""
+        self.setText(text)
+
     def set_tone(self, tone: str) -> None:
         normalised = tone if tone in _TONES else "unavailable"
         if self.property("tone") == normalised:
