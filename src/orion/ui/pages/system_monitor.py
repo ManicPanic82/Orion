@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from orion.hardware.manager import HardwareManager
+from orion.ui.viewmodels.capability_vm import CapabilityMatrixViewModel
 from orion.ui.viewmodels.system_monitor_vm import SystemMonitorViewModel
 from orion.ui.widgets.card import Card
 
@@ -14,10 +23,16 @@ __all__ = ["SystemMonitorPage"]
 class SystemMonitorPage(QWidget):
     """Shows the real hardware inventory from the Hardware Manager."""
 
-    def __init__(self, hardware_manager: HardwareManager | None, parent: QWidget | None = None):
+    def __init__(
+        self,
+        hardware_manager: HardwareManager | None,
+        parent: QWidget | None = None,
+        services: object | None = None,
+    ):
         super().__init__(parent)
         self.setObjectName("SystemMonitorPage")
         self._vm = SystemMonitorViewModel(hardware_manager or HardwareManager())
+        self._capability_vm = CapabilityMatrixViewModel(services)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
@@ -72,6 +87,16 @@ class SystemMonitorPage(QWidget):
         capability_card.add_widget(self._capability_label)
         outer.addWidget(capability_card)
 
+        matrix_card = Card(
+            "Capability matrix",
+            "Actual wiring from Core; REAL, MOCK, UNAVAILABLE and deterministic states differ.",
+            self,
+        )
+        self._matrix_list = QListWidget(matrix_card)
+        self._matrix_list.setObjectName("CapabilityMatrix")
+        matrix_card.add_widget(self._matrix_list)
+        outer.addWidget(matrix_card)
+
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch(1)
@@ -121,3 +146,6 @@ class SystemMonitorPage(QWidget):
             f"Sustained operation: {validation.sustained_operation}\n"
             f"Probe: {capability.backend.reason[:200]}"
         )
+        self._matrix_list.clear()
+        for row_item in self._capability_vm.rows():
+            self._matrix_list.addItem(QListWidgetItem(row_item.display()))

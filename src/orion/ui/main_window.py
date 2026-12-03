@@ -274,7 +274,7 @@ class MainWindow(QMainWindow):
                 )
             elif nav_destination.id == "system_monitor":
                 page = (
-                    SystemMonitorPage(services.hardware_manager, self._stack)
+                    SystemMonitorPage(services.hardware_manager, self._stack, services)
                     if services is not None
                     else _unavailable_or(nav_destination.id)
                 )
