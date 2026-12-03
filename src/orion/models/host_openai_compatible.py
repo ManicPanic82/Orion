@@ -11,7 +11,6 @@ import json
 import os
 import threading
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -154,15 +153,13 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                 "max_tokens": max_tokens or profile.generation_limit,
             }
             request = self._request("POST", f"{self.endpoint}/chat/completions", payload)
-            with urlopen(request, timeout=min(self._timeout_s, 30.0)) as response:
-                # Retain the longer connection timeout for model startup, then
-                # poll the stream socket frequently so stop requests are prompt.
-                with suppress(AttributeError, OSError):
-                    response.fp.raw._sock.settimeout(0.5)
+            with urlopen(request, timeout=min(self._timeout_s, 120.0)) as response:
                 while not event.is_set():
                     try:
                         line = response.readline()
-                    except TimeoutError:
+                    except (TimeoutError, OSError):
+                        if event.is_set():
+                            break
                         continue
                     if not line:
                         break
@@ -227,7 +224,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
 
     def _available_models(self) -> set[str]:
         request = self._request("GET", f"{self.endpoint}/models")
-        with urlopen(request, timeout=min(self._timeout_s, 30.0)) as response:
+        with urlopen(request, timeout=min(self._timeout_s, 120.0)) as response:
             payload = json.loads(response.read().decode("utf-8"))
         models = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(models, list):

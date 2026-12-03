@@ -239,7 +239,7 @@ def build_default_services(
                     base_model=descriptor.model,
                     backend=descriptor.backend,
                     context_limit=32768,
-                    generation_limit=1024,
+                    generation_limit=256,
                     compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
                 )
             else:
@@ -324,7 +324,7 @@ def build_default_services(
             from orion.agent.planner_model import ModelPlanner, PlannerUnavailableError
 
             try:
-                planner = ModelPlanner(model_host=model_host)
+                planner = ModelPlanner(model_host=model_host, max_tokens=256)
             except PlannerUnavailableError:
                 # Real model host unavailable (e.g., no Ollama running); fall back to RulesPlanner.
                 planner = RulesPlanner()

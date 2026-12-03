@@ -400,6 +400,11 @@ class ModelPlanner(Planner):
 
     def _parse(self, text: str) -> list[dict[str, Any]]:
         stripped = text.strip()
+        # Local models often wrap JSON in markdown fences despite instructions.
+        if stripped.startswith("```"):
+            stripped = stripped.split("\n", 1)[-1]
+            if stripped.rstrip().endswith("```"):
+                stripped = stripped.rsplit("```", 1)[0].strip()
         if not stripped:
             raise PlanParseError("model returned an empty plan")
         if len(stripped) > self._max_output_chars:
@@ -437,6 +442,17 @@ class ModelPlanner(Planner):
                 )
             capability_id = raw["capability_id"]
             idempotency = raw["idempotency"]
+            # Common synonyms are normalised here; the registered capability
+            # metadata remains authoritative for the persisted classification.
+            aliases = {
+                "idempotent": "read_only",
+                "read-only": "read_only",
+                "non-idempotent": "non_idempotent",
+                "non idempotent": "non_idempotent",
+                "side-effecting": "non_idempotent",
+            }
+            if isinstance(idempotency, str):
+                idempotency = aliases.get(idempotency.strip().lower(), idempotency)
             if not isinstance(capability_id, str) or not capability_id:
                 raise PlanParseError(
                     "model plan step capability_id must be non-empty text",
