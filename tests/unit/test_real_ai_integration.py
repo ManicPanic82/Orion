@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orion.agent.planner import MockPlanner
+from orion.agent.planner import RulesPlanner
 from orion.agent.planner_model import ModelPlanner
 from orion.core.services import build_default_services
 from orion.learning.connector import MockTrainerConnector
@@ -57,7 +57,7 @@ class _FakeHost:
 
 def test_default_composition_keeps_labelled_mocks(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
-    assert isinstance(services.agent.planner, MockPlanner)
+    assert isinstance(services.agent.planner, RulesPlanner)
     assert isinstance(services.learning_manager.connector, MockTrainerConnector)
     assert services.held_out_evaluator is None
 

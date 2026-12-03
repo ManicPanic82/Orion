@@ -132,7 +132,11 @@ def test_learning_promotion_e2e() -> None:
 
 
 def test_objective_flow_end_to_end(tmp_path: Path) -> None:
-    services = build_default_services(db_path=tmp_path / "orion.db")
+    from orion.models.host import MockModelHost
+
+    services = build_default_services(
+        db_path=tmp_path / "orion.db", model_host=MockModelHost()
+    )
     assert services.model_manager.is_ready is False  # before explicit load
 
     from orion.core.services import register_mock_model_profile

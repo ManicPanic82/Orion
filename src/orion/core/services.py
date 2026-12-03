@@ -57,8 +57,9 @@ from orion.learning.manager import LearningManager
 from orion.learning.store import LearningStore
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
-from orion.models.host import MockModelHost, ModelHost
+from orion.models.host import ModelHost
 from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
+from orion.models.host_standby import StandbyModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
 from orion.permissions.gateway import PermissionGateway
@@ -242,8 +243,9 @@ def build_default_services(
                     compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
                 )
             else:
-                # Not configured as external loopback (e.g., other backends), use default mock host
-                model_host = MockModelHost()
+                # Not configured as external loopback: use a real fail-closed
+                # standby host instead of presenting a mock as a runtime.
+                model_host = StandbyModelHost()
 
         _require_external_injections(
             provider_config,
@@ -253,6 +255,9 @@ def build_default_services(
             delegation_provider=delegation_provider,
             gaming_session=gaming_session,
         )
+
+    if model_host is None:
+        model_host = StandbyModelHost()
 
     if db_path is None:
         db_path = app_data_dir() / "orion.db"
@@ -308,21 +313,21 @@ def build_default_services(
     executor = CapabilityExecutor(registry, gateway)
     if planner is None and model_host is not None:
         # Use MockPlanner for mock hosts (ModelPlanner rejects mocks by construction).
-        from orion.agent.planner import MockPlanner
+        from orion.agent.planner import RulesPlanner
 
-        if getattr(model_host, "is_mock", False):
-            planner = MockPlanner()
+        if getattr(model_host, "is_mock", False) or isinstance(model_host, StandbyModelHost):
+            planner = RulesPlanner()
         else:
             # ModelPlanner may use real or mock hosts - let it handle the rejection case.
             # For a real host that failed to load (e.g., Ollama not running), ModelPlanner will
-            # try to connect and report its state appropriately. Use MockPlanner as fallback.
+            # try to connect and report its state appropriately. Use RulesPlanner as fallback.
             from orion.agent.planner_model import ModelPlanner, PlannerUnavailableError
 
             try:
                 planner = ModelPlanner(model_host=model_host)
             except PlannerUnavailableError:
-                # Real model host unavailable (e.g., no Ollama running); fall back to MockPlanner.
-                planner = MockPlanner()
+                # Real model host unavailable (e.g., no Ollama running); fall back to RulesPlanner.
+                planner = RulesPlanner()
     agent = ResidentAgent(
         task_manager=task_manager,
         registry=registry,

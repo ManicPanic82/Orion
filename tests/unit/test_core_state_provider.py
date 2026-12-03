@@ -16,11 +16,11 @@ def test_core_state_provider_labels_mock_pipeline(tmp_path: Path) -> None:
         core=OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
     )
     # Core wiring is real, but the planner and model host are mocks.
-    assert provider.is_mock is True
+    assert provider.is_mock is False
     snapshot = provider.snapshot()
-    assert snapshot.is_mock is True
-    assert snapshot.agent.kind is StatusKind.MOCK
-    assert "mock" in snapshot.agent.detail.lower()
+    assert snapshot.is_mock is False
+    assert snapshot.agent.kind is StatusKind.OPERATIONAL
+    assert "rule-based" in snapshot.agent.detail.lower()
 
 
 def test_core_state_provider_submission_requires_explicit_plan_approval(tmp_path: Path) -> None:
@@ -30,13 +30,13 @@ def test_core_state_provider_submission_requires_explicit_plan_approval(tmp_path
     provider.start()
     try:
         snapshot = provider.snapshot()
-        assert snapshot.model.kind is StatusKind.MOCK
-        assert snapshot.agent.kind is StatusKind.MOCK
+        assert snapshot.model.kind is StatusKind.DEGRADED
+        assert snapshot.agent.kind is StatusKind.OPERATIONAL
         assert snapshot.tasks == ()
 
         result = provider.submit_command("echo hello", "req-1")
         assert result.accepted is True
-        assert result.simulated is True
+        assert result.simulated is False
         assert result.request_id == "req-1"
 
         snapshot = provider.snapshot()

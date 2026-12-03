@@ -249,8 +249,8 @@ def test_local_model_descriptor_does_not_override_mock_mode(tmp_path: Path) -> N
         provider_config=config,
     )
 
-    assert services.model_manager.is_mock is True
-    assert getattr(services.agent.planner, "is_mock", False) is True
+    assert services.model_manager.is_mock is False
+    assert getattr(services.agent.planner, "is_mock", False) is False
     assert services.configured_model_profile is None
 
 

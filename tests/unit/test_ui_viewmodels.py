@@ -28,7 +28,7 @@ def test_agent_activity_vm_returns_real_tasks(tmp_path: Path) -> None:
     vm = AgentActivityViewModel(provider)
     assert vm.tasks() == ()
     snapshot = vm.snapshot()
-    assert snapshot.is_mock is True
+    assert snapshot.is_mock is False
 
 
 def test_resident_ai_vm_creates_task_through_core() -> None:
@@ -40,7 +40,7 @@ def test_resident_ai_vm_creates_task_through_core() -> None:
     assert vm.can_send("   ") is False
     result = vm.create_task("echo hello", str(uuid.uuid4()))
     assert result.accepted is True
-    assert result.simulated is True
+    assert result.simulated is False
     rejected = vm.create_task("", str(uuid.uuid4()))
     assert rejected.accepted is False
 

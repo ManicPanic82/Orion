@@ -36,14 +36,14 @@ def test_core_started_event_reports_the_composed_model_and_planner(tmp_path) -> 
     core.start()
     try:
         started = next(event for event in received if event.type == "core.started")
-        assert started.payload["model"] == "mock"
-        assert started.payload["planner"] == "MockPlanner"
-        assert started.payload["planner_mock"] is True
+        assert started.payload["model"] == "unavailable"
+        assert started.payload["planner"] == "RulesPlanner"
+        assert started.payload["planner_mock"] is False
         assert started.payload["model_startup_error"] is None
 
         snapshot = core.snapshot_payload()
-        assert snapshot["model"]["profile_id"] == "mock-base"
-        assert snapshot["model"]["backend"] == "mock"
+        assert snapshot["model"]["profile_id"] is None
+        assert snapshot["model"]["backend"] is None
     finally:
         core.stop()
 

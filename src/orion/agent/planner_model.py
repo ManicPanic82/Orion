@@ -161,6 +161,7 @@ class ModelPlanner(Planner):
     """
 
     is_mock = False
+    is_model_driven = True
 
     def __init__(
         self,

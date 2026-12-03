@@ -17,6 +17,7 @@ from orion.core.client import (
     CoreApiClient,
     CoreApiConfigError,
     CoreApiConflictError,
+    CoreApiUnavailableError,
     CoreApiTransportError,
     CoreApiValidationError,
     Snapshot,
@@ -90,15 +91,14 @@ def test_remote_resident_ai_conversation_stream_round_trip(make_core) -> None:
     client = _client(core)
     conversation = client.create_conversation("Remote chat")
     received: list[str] = []
-    result = client.stream_conversation_message(
-        conversation.conversation_id, "hello", on_delta=received.append
-    )
-    saved = client.conversation(conversation.conversation_id)
-    assert result["type"] == "done"
-    assert "".join(received)
-    assert [message["role"] for message in saved["messages"]] == ["user", "assistant"]
-    assert saved["messages"][-1]["status"] == "complete"
-    assert client.resident_ai_status()["mock"] is True
+    # With no model configured the real standby host fails closed instead of
+    # returning fabricated chat text.
+    with pytest.raises(CoreApiUnavailableError):
+        client.stream_conversation_message(
+            conversation.conversation_id, "hello", on_delta=received.append
+        )
+    assert received == []
+    assert client.resident_ai_status()["mock"] is False
 
 
 def test_api_server_rejects_non_loopback_bind() -> None:
@@ -159,8 +159,8 @@ def test_snapshot_is_authoritative_and_events_are_real(
 
     snapshot: Snapshot = client.snapshot()
     assert snapshot.state == CoreLifecycleState.READY.value
-    assert snapshot.agent_mock is True
-    assert snapshot.model_mock is True
+    assert snapshot.agent_mock is False
+    assert snapshot.model_mock is False
     assert snapshot.tasks == ()
     # Only Core's real startup event exists initially; nothing is fabricated.
     baseline = snapshot.event_cursor
@@ -274,9 +274,9 @@ def test_remote_provider_keeps_task_state_authoritative_across_ui_disconnect(
     try:
         result = first_ui.submit_command("echo hello", "req-ui-1")
         assert result.accepted is True
-        assert result.simulated is True
+        assert result.simulated is False
         before = first_ui.snapshot()
-        assert before.agent.kind is StatusKind.MOCK
+        assert before.agent.kind is StatusKind.OPERATIONAL
         assert len(before.tasks) == 1
         task_id = before.tasks[0].task_id
         deadline = time.monotonic() + 3

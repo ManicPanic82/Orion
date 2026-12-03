@@ -246,9 +246,11 @@ class CoreStateProvider:
         model_status = services.model_manager.status
         tasks = tuple(_task_summary(t) for t in services.task_manager.list_tasks())
         mock = self.is_mock
+        planner = getattr(services.agent, "planner", None)
+        model_driven = not mock and getattr(planner, "is_model_driven", False)
         agent_detail = "Wired to tasks and the permission gateway. " + (
-            "Planning is deterministic mock; no model inference participates."
-            if mock
+            "Planning is deterministic rule-based; no model inference participates."
+            if not model_driven
             else "Model-driven planning is active."
         )
         return AppSnapshot(

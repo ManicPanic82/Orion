@@ -14,14 +14,14 @@ class Planner(Protocol):
     ) -> list[PlannedStep]: ...
 
 
-class MockPlanner:
-    """Deterministic planner producing structured steps from objective text.
+class RulesPlanner:
+    """Real deterministic planner driven by registered capability metadata.
 
-    It is explicitly labelled so the UI and health checks cannot present it as
-    model-driven planning.
+    It does not use a language model and says so; it is not a mock of a model.
     """
 
-    is_mock = True
+    is_mock = False
+    is_model_driven = False
 
     def plan(self, objective: Objective, available_capabilities: list[str]) -> list[PlannedStep]:
         text = objective.request.lower()
@@ -56,3 +56,9 @@ class MockPlanner:
             )
 
         return steps
+
+
+class MockPlanner(RulesPlanner):
+    """Deprecated alias: the deterministic planner is a real component."""
+
+    is_mock = True

@@ -32,8 +32,7 @@ def test_agent_probe_reports_the_actual_planner(tmp_path: Path) -> None:
     try:
         checks = {check.name: check for check in core.health().checks}
         assert checks["agent"].status is HealthStatus.OK
-        assert "MockPlanner" in checks["agent"].detail
-        assert "mock" in checks["agent"].detail.lower()
+        assert "RulesPlanner" in checks["agent"].detail
         assert "tasks" in checks["tasks"].detail
     finally:
         core.stop()

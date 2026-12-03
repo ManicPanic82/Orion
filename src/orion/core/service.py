@@ -354,9 +354,11 @@ class OrionCore:
         flags = self.mock_flags()
         model_status = self._services.model_manager.status
         mock = flags["agent"] or flags["model"]
+        planner = getattr(self._services.agent, "planner", None)
+        model_driven = not mock and getattr(planner, "is_model_driven", False)
         agent_detail = "Wired to tasks and the permission gateway. " + (
-            "Planning is deterministic mock; no model inference participates."
-            if mock
+            "Planning is deterministic rule-based; no model inference participates."
+            if not model_driven
             else "Model-driven planning is active."
         )
         model_detail = (
