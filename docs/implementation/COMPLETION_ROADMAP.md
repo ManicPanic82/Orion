@@ -123,7 +123,7 @@ Exit criteria:
 Goal: Controlled, auditable Windows operations with user-owned policy.
 
 Tasks:
-- Configure and validate approved roots and executable allowlist.
+- Configure and validate approved roots and executable allowlist. (done: scoped sandbox validated 2026-12-04, `docs/operations/AUTOMATION_RUNTIME.md`)
 - Add OS-level isolation if required.
 - Validate timeout, cancellation, and containment.
 - Keep default-deny behaviour.
