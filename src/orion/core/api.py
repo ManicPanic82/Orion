@@ -14,6 +14,7 @@ import hmac
 import json
 import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,7 @@ __all__ = [
     "ALLOWED_PATHS",
     "DEFAULT_EVENT_PAGE",
     "EVENTS_PATH",
+    "EVENTS_STREAM_PATH",
     "HEALTH_PATH",
     "HOST",
     "LOOPBACK_HOSTS",
@@ -51,16 +53,24 @@ MAX_ID_LENGTH = 128
 MAX_IDEMPOTENCY_ENTRIES = 512
 DEFAULT_EVENT_PAGE = 50
 MAX_EVENT_PAGE = 200
+# A live event stream stays quiet between notifications. Heartbeats keep the
+# client read alive and bound how long a stopped stream can take to notice:
+# urllib cannot interrupt a blocked read from another thread, so the heartbeat
+# is the stop-latency ceiling.
+STREAM_HEARTBEAT_SECONDS = 1.0
+STREAM_POLL_SECONDS = 0.2
 
 HEALTH_PATH = "/health"
 SNAPSHOT_PATH = "/snapshot"
 EVENTS_PATH = "/events"
+EVENTS_STREAM_PATH = "/events/stream"
 OBJECTIVES_PATH = "/objectives"
 ALLOWED_PATHS: frozenset[str] = frozenset(
     {
         HEALTH_PATH,
         SNAPSHOT_PATH,
         EVENTS_PATH,
+        EVENTS_STREAM_PATH,
         OBJECTIVES_PATH,
         "/objectives/{id}/tasks",
         "/objectives/{id}/run",
@@ -120,6 +130,7 @@ class OrionApiServer(ThreadingHTTPServer):
         self._serving = threading.Event()
         self._idempotency: OrderedDict[str, _IdempotencyEntry] = OrderedDict()
         self._idempotency_lock = threading.Lock()
+        self._stop_streams = threading.Event()
 
     @property
     def token(self) -> str:
@@ -140,6 +151,11 @@ class OrionApiServer(ThreadingHTTPServer):
     @property
     def listening(self) -> bool:
         return self._listening
+
+    @property
+    def streams_stopped(self) -> bool:
+        """Whether open push streams must terminate."""
+        return self._stop_streams.is_set()
 
     @property
     def is_closed(self) -> bool:
@@ -163,6 +179,7 @@ class OrionApiServer(ThreadingHTTPServer):
         """Serve requests in a background thread until :meth:`stop`."""
         if self.is_closed:
             raise RuntimeError("Core API server socket is closed; construct a new server")
+        self._stop_streams.clear()
         self._serving.clear()
         self._listening = True
         self._thread = threading.Thread(
@@ -184,6 +201,9 @@ class OrionApiServer(ThreadingHTTPServer):
         loopback port per Core start/stop and, on Windows, causes later
         ephemeral-port reuses to accept then abort connections.
         """
+        # Open event streams hold a handler thread and its socket. Signal them
+        # first so they stop writing before the listening socket is released.
+        self._stop_streams.set()
         self.shutdown()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=5.0)
@@ -235,6 +255,11 @@ class _HealthHandler(BaseHTTPRequestHandler):
                 core = self._require_core()
                 after, limit = self._event_query()
                 self._send_json(200, core.events_page(after=after, limit=limit))
+                return
+            if path == EVENTS_STREAM_PATH:
+                core = self._require_core()
+                after, _limit = self._event_query()
+                self._stream_events(core, after)
                 return
             if path == "/resident-ai/status":
                 core = self._require_core()
@@ -445,6 +470,67 @@ class _HealthHandler(BaseHTTPRequestHandler):
             except OSError:
                 # A disconnected client no longer has a stream to receive errors.
                 return
+
+    def _stream_events(self, core: OrionCore, after: int) -> None:
+        """Serve Core events as Server-Sent Events until the client leaves.
+
+        Events are notifications only. ``id`` carries the sequence so a client
+        can resume with ``?after=``; a ``gap`` event means retained history no
+        longer covers the cursor and the client must reload the snapshot.
+        """
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        cursor = after
+        last_heartbeat = time.monotonic()
+        try:
+            self.wfile.write(b"retry: 1000\n: connected\n\n")
+            self.wfile.flush()
+            while not self.server.streams_stopped:
+                page = core.events_page(after=cursor, limit=MAX_EVENT_PAGE)
+                if page["gap"]:
+                    self._write_sse(
+                        "gap",
+                        {
+                            "latest_sequence": page["latest_sequence"],
+                            "next_cursor": page["next_cursor"],
+                        },
+                    )
+                    cursor = max(cursor, int(page["latest_sequence"]))
+                for event in page["events"]:
+                    self._write_sse("core-event", event, event_id=str(event["sequence"]))
+                    cursor = max(cursor, int(event["sequence"]))
+                next_cursor = int(page["next_cursor"])
+                if next_cursor > cursor:
+                    cursor = next_cursor
+                now = time.monotonic()
+                if now - last_heartbeat >= STREAM_HEARTBEAT_SECONDS:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_heartbeat = now
+                if not page["events"] or cursor >= int(page["latest_sequence"]):
+                    # Bounded sleep keeps shutdown responsive without busy-wait.
+                    if self.server.streams_stopped:
+                        return
+                    time.sleep(STREAM_POLL_SECONDS)
+        except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
+            # The client disconnected or the stream was closed on shutdown.
+            return
+
+    def _write_sse(
+        self, event: str, payload: dict[str, Any], *, event_id: str | None = None
+    ) -> None:
+        lines = [f"event: {event}"]
+        if event_id is not None:
+            lines.append(f"id: {event_id}")
+        data = json.dumps(payload, ensure_ascii=False)
+        lines.append(f"data: {data}")
+        self.wfile.write(("\n".join(lines) + "\n\n").encode("utf-8"))
+        self.wfile.flush()
 
     # -- validation helpers ------------------------------------------------
 

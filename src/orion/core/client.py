@@ -14,8 +14,10 @@ API server owns and closes its listening socket in ``OrionApiServer.stop()``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -29,6 +31,7 @@ from urllib.request import Request, urlopen
 from orion.core.api import (
     DEFAULT_EVENT_PAGE,
     EVENTS_PATH,
+    EVENTS_STREAM_PATH,
     HEALTH_PATH,
     LOOPBACK_HOSTS,
     MAX_EVENT_PAGE,
@@ -62,6 +65,9 @@ __all__ = [
 
 DEFAULT_TIMEOUT = 5.0
 MAX_ATTEMPTS = 3
+# A stream read blocks between notifications; the server heartbeats every few
+# seconds, so this also detects a dead peer.
+STREAM_READ_TIMEOUT = 30.0
 
 
 class CoreApiError(Exception):
@@ -220,14 +226,27 @@ class CoreApiClient:
         self._timeout = timeout
         self._max_attempts = max_attempts
         self._closed = False
+        self._stream_lock = threading.Lock()
+        self._stream_response: Any | None = None
 
     @property
     def base_url(self) -> str:
         return self._base_url
 
     def close(self) -> None:
-        """Invalidate the client; no socket is held between requests."""
+        """Invalidate the client and interrupt any active event stream."""
         self._closed = True
+        self.close_stream()
+
+    def close_stream(self) -> None:
+        """Close the active event stream, if any, to unblock its reader."""
+        with self._stream_lock:
+            response = self._stream_response
+            self._stream_response = None
+        if response is not None:
+            # Closing an already-broken socket must not mask shutdown.
+            with contextlib.suppress(Exception):
+                response.close()
 
     # -- operations --------------------------------------------------------
 
@@ -283,31 +302,111 @@ class CoreApiClient:
         raw_events = payload.get("events")
         if not isinstance(raw_events, list):
             raise CoreApiProtocolError("events must be a list")
-        parsed: list[OrionEvent] = []
-        for item in _objects(raw_events, context="event"):
-            timestamp = _as_str(item, "timestamp", context="event")
-            try:
-                moment = datetime.fromisoformat(timestamp)
-            except ValueError as error:
-                raise CoreApiProtocolError("event timestamp is not ISO-8601") from error
-            event_payload = item.get("payload")
-            if not isinstance(event_payload, dict):
-                raise CoreApiProtocolError("event.payload must be an object")
-            parsed.append(
-                OrionEvent(
-                    event_id=_as_str(item, "event_id", context="event"),
-                    sequence=_as_int(item, "sequence", context="event"),
-                    type=_as_str(item, "type", context="event"),
-                    payload=dict(event_payload),
-                    timestamp=moment,
-                )
-            )
         return EventPage(
-            events=tuple(parsed),
+            events=tuple(_parse_event_item(item) for item in _objects(raw_events, context="event")),
             next_cursor=_as_int(payload, "next_cursor"),
             latest_sequence=_as_int(payload, "latest_sequence"),
             gap=_as_bool(payload, "gap"),
         )
+
+    def stream_events(
+        self,
+        *,
+        after: int = 0,
+        on_event: Callable[[OrionEvent], None],
+        on_gap: Callable[[int], None] | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        """Consume the live SSE event stream until stopped or disconnected.
+
+        ``on_event`` receives each validated event on the calling thread. A
+        ``gap`` notification means the retained history no longer covers
+        ``after``; the caller must reload the authoritative snapshot. Returns
+        normally when ``stop_event`` is set; any other end raises a typed
+        transport error so the caller can resync and reconnect.
+        """
+        if after < 0:
+            raise CoreApiValidationError("invalid event cursor")
+        if self._closed:
+            raise CoreApiTransportError("client is closed")
+        url = self._base_url + EVENTS_STREAM_PATH + "?" + urlencode({"after": str(after)})
+        request = Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "text/event-stream",
+                "Cache-Control": "no-cache",
+            },
+            method="GET",
+        )
+        try:
+            response = urlopen(request, timeout=STREAM_READ_TIMEOUT)
+        except HTTPError as error:
+            raise _http_error(error.code, _decode(error.read())) from error
+        except (URLError, TimeoutError, OSError) as error:
+            raise CoreApiTransportError(
+                f"Core event stream unreachable: {type(error).__name__}"
+            ) from error
+        with self._stream_lock:
+            if self._closed:
+                response.close()
+                raise CoreApiTransportError("client is closed")
+            self._stream_response = response
+        event_name = "message"
+        data_lines: list[str] = []
+        try:
+            for raw in response:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if not line:
+                    if data_lines:
+                        self._dispatch_sse(event_name, "\n".join(data_lines), on_event, on_gap)
+                    event_name, data_lines = "message", []
+                    continue
+                if line.startswith(":"):
+                    continue
+                field_name, _, value = line.partition(":")
+                if value.startswith(" "):
+                    value = value[1:]
+                if field_name == "event":
+                    event_name = value
+                elif field_name == "data":
+                    data_lines.append(value)
+            if stop_event is not None and stop_event.is_set():
+                return
+            raise CoreApiTransportError("Core event stream ended unexpectedly")
+        except CoreApiError:
+            raise
+        except (OSError, ValueError) as error:
+            if stop_event is not None and stop_event.is_set():
+                return
+            if self._closed:
+                raise CoreApiTransportError("client is closed") from error
+            raise CoreApiTransportError(
+                f"Core event stream failed: {type(error).__name__}"
+            ) from error
+        finally:
+            with self._stream_lock:
+                if self._stream_response is response:
+                    self._stream_response = None
+            with contextlib.suppress(Exception):
+                response.close()
+
+    def _dispatch_sse(
+        self,
+        event_name: str,
+        data: str,
+        on_event: Callable[[OrionEvent], None],
+        on_gap: Callable[[int], None] | None,
+    ) -> None:
+        payload = _decode(data.encode("utf-8"))
+        if event_name == "core-event":
+            on_event(_parse_event_item(payload))
+        elif event_name == "gap" and on_gap is not None:
+            on_gap(_as_int(payload, "latest_sequence"))
+        # Unknown named events are ignored for forward compatibility; they are
+        # notifications, never authoritative state.
 
     def submit_objective(
         self, request: str, *, request_id: str, idempotency_key: str | None = None
@@ -350,14 +449,11 @@ class CoreApiClient:
         ):
             raise CoreApiValidationError("plan_hash must be a SHA-256 hex digest")
         return self._task_action(
-            "approve", task_id, request_id=request_id,
-            idempotency_key=None, plan_hash=plan_hash
+            "approve", task_id, request_id=request_id, idempotency_key=None, plan_hash=plan_hash
         )
 
     def reject_task(self, task_id: str, *, request_id: str | None = None) -> TaskRecord:
-        return self._task_action(
-            "reject", task_id, request_id=request_id, idempotency_key=None
-        )
+        return self._task_action("reject", task_id, request_id=request_id, idempotency_key=None)
 
     def objective_tasks(self, objective_id: str) -> tuple[TaskRecord, ...]:
         identifier = _identifier(objective_id)
@@ -516,6 +612,25 @@ class CoreApiClient:
                     ) from error
                 time.sleep(0.01 * (attempt + 1))
         raise CoreApiTransportError("Core API request failed")  # pragma: no cover - defensive
+
+
+def _parse_event_item(item: dict[str, Any]) -> OrionEvent:
+    """Validate one serialized event from a page or a stream frame."""
+    timestamp = _as_str(item, "timestamp", context="event")
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError as error:
+        raise CoreApiProtocolError("event timestamp is not ISO-8601") from error
+    event_payload = item.get("payload")
+    if not isinstance(event_payload, dict):
+        raise CoreApiProtocolError("event.payload must be an object")
+    return OrionEvent(
+        event_id=_as_str(item, "event_id", context="event"),
+        sequence=_as_int(item, "sequence", context="event"),
+        type=_as_str(item, "type", context="event"),
+        payload=dict(event_payload),
+        timestamp=moment,
+    )
 
 
 def _fingerprint(method: str, path: str, body: dict[str, Any]) -> str:

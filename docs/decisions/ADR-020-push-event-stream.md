@@ -20,15 +20,23 @@ the embedded UI did not subscribe to it.
    through `CoreStateProvider.subscribe_events()`. The provider backfills
    retained events, dedupes by `event_id`, and forwards new events to the
    subscriber.
-2. The Command Centre treats an event as a **notification** and reloads the
+2. In **remote mode**, the Core API serves `GET /events/stream` as Server-Sent
+   Events, authenticated with the same bearer token. Frames carry the event
+   sequence as the SSE `id`, `?after=<cursor>` resumes, a `gap` frame means the
+   retained history no longer covers the cursor, and a 1-second comment
+   heartbeat bounds stop latency and detects a dead peer. The provider consumes
+   it on a daemon thread and reconnects from its cursor with capped exponential
+   backoff.
+3. The Command Centre treats an event as a **notification** and reloads the
    authoritative snapshot. Events never become the source of truth for tasks,
    approvals or memory.
-3. Because notifications arrive on the Core publishing thread, the page
+4. Because notifications arrive on a Core publishing or stream thread, the page
    marshals them onto the GUI thread with a Qt signal before touching widgets.
-4. The 2-second timer is kept only as an explicit **bounded fallback** when a
-   real subscription is unavailable: remote mode (no streaming transport yet),
-   test doubles, or a failed subscription. It is stopped when push succeeds.
-5. Core publishes task lifecycle notifications (`task.queued`,
+5. The 2-second timer is kept only as an explicit **bounded fallback** when a
+   real subscription is unavailable (test doubles or a failed subscription). It
+   is stopped when push succeeds. A stream outage is reported through the same
+   notification path, so the UI still refreshes and shows the warning.
+6. Core publishes task lifecycle notifications (`task.queued`,
    `task.approved`, `task.rejected`, `task.cancelled`, `task.updated`) using
    only safe identity fields. The completion notification is a worker
    done-callback, so task execution does not depend on the UI polling.
@@ -37,16 +45,18 @@ the embedded UI did not subscribe to it.
 
 - **Keep polling as the primary path.** Rejected: higher latency and constant
   work regardless of change.
-- **Add SSE/WebSocket to the remote API now.** Deferred: it needs a streaming
-  server, reconnect policy and authentication tests. The bounded poll remains
-  an honest fallback until that exists.
+- **Resume SSE by closing the socket from another thread.** Rejected on
+  Windows: closing a response does not interrupt a blocked `recv`, so stop is
+  bounded by the heartbeat instead.
 - **Render tasks directly from events.** Rejected: events are notifications
   with at-least-once delivery; the durable task ledger stays authoritative.
 
 ## Consequences and trade-offs
 
-- Embedded UI updates are near-immediate and do no work while idle.
-- Remote mode still polls at 2 seconds and is labelled as the fallback.
+- Embedded and remote UI updates are near-immediate and do no work while idle.
+- Remote mode no longer polls while the stream is healthy. Each client holds one
+  loopback connection and the server writes one comment per second per idle
+  stream.
 - A notification failure must not fail a task. Publishing is best-effort on the
   notification path; the task ledger has already been written.
 - Duplicate event delivery is tolerated by `event_id`; consumers may see a

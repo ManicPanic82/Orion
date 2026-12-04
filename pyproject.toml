@@ -22,6 +22,13 @@ dev = [
   "pytest-qt>=4.5",
   "ruff>=0.17",
 ]
+voice = [
+  "faster-whisper>=1.2,<2",
+  # faster-whisper 1.2.x still calls av.open(metadata_errors=...), removed in
+  # av 16+, so an unbounded resolution produces a runtime TypeError.
+  "av>=11,<16",
+  "pyttsx3>=2.99,<3",
+]
 
 [project.scripts]
 orion-workstation = "orion.app:main"

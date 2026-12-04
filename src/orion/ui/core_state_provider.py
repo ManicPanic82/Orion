@@ -194,6 +194,8 @@ class CoreStateProvider:
         self._started = False
         self._connected = False
         self._remote_mock: bool | None = None
+        self._remote_stream_lock = threading.Lock()
+        self._remote_streams: list[tuple[threading.Event, threading.Thread]] = []
 
     # -- StateProvider protocol -------------------------------------------
 
@@ -219,15 +221,17 @@ class CoreStateProvider:
     def subscribe_events(self, listener: Callable[[EventRecord], None]) -> Callable[[], None]:
         """Register a live push listener for Core events.
 
-        Only embedded mode can offer a real in-process push today; remote mode
-        has no streaming transport and raises so callers keep their bounded
-        poll fallback instead of pretending to be subscribed. The listener runs
-        on the publishing thread, so a UI caller must marshal to its own thread.
-        Backfills retained events first so a late subscriber does not miss
-        startup notifications.
+        Embedded mode forwards in-process Core events. Remote mode consumes the
+        loopback SSE stream and reconnects from its cursor with bounded backoff;
+        the listener runs on a background thread, so a UI caller must marshal to
+        its own thread. Backfills retained events first so a late subscriber
+        does not miss startup notifications. Events are notifications only:
+        the snapshot stays authoritative, and a gap asks the caller to resync.
         """
-        if self._mode != "embedded" or self._core is None:
-            raise RuntimeError("live push events require an embedded Core")
+        if self._mode == "remote":
+            return self._subscribe_remote_events(listener)
+        if self._core is None:
+            raise RuntimeError("live push events require a Core")
         stream = self._core.event_stream()
 
         def _forward(event: OrionEvent) -> None:
@@ -249,6 +253,102 @@ class CoreStateProvider:
         for record in backfilled:
             listener(record)
         return unsubscribe
+
+    def _subscribe_remote_events(
+        self, listener: Callable[[EventRecord], None]
+    ) -> Callable[[], None]:
+        """Consume the Core SSE stream on a daemon thread with backoff."""
+        client = self._client
+        if client is None:
+            raise RuntimeError("live push events require a remote client")
+        stream_events = getattr(client, "stream_events", None)
+        if not callable(stream_events):
+            raise RuntimeError("remote client does not support a live event stream")
+        stop_event = threading.Event()
+
+        def _on_event(event: OrionEvent) -> None:
+            with self._events_lock:
+                record = self._record_event_locked(event)
+                self._event_cursor = max(self._event_cursor, event.sequence)
+            if record is not None:
+                listener(record)
+
+        def _on_gap(latest_sequence: int) -> None:
+            with self._events_lock:
+                self._event_cursor = max(self._event_cursor, latest_sequence)
+            record = self._publish_event(
+                Severity.WARNING,
+                "ui",
+                "Event history gap detected; authoritative state reloaded.",
+            )
+            listener(record)
+
+        def _run() -> None:
+            delay = 0.5
+            warned = False
+            while not stop_event.is_set():
+                try:
+                    stream_events(
+                        after=self._event_cursor,
+                        on_event=_on_event,
+                        on_gap=_on_gap,
+                        stop_event=stop_event,
+                    )
+                except CoreApiError as error:
+                    if stop_event.is_set():
+                        return
+                    if not warned:
+                        warned = True
+                        record = self._publish_event(
+                            Severity.WARNING,
+                            "ui",
+                            f"Live event stream unavailable ({error.code}); retrying with resync.",
+                        )
+                        listener(record)
+                    if stop_event.wait(delay):
+                        return
+                    delay = min(delay * 2, 10.0)
+                except Exception as error:  # noqa: BLE001 - keep the UI notified
+                    if stop_event.is_set():
+                        return
+                    if not warned:
+                        warned = True
+                        record = self._publish_event(
+                            Severity.WARNING,
+                            "ui",
+                            f"Live event stream failed ({type(error).__name__}); "
+                            "retrying with resync.",
+                        )
+                        listener(record)
+                    if stop_event.wait(delay):
+                        return
+                    delay = min(delay * 2, 10.0)
+                else:
+                    if stop_event.is_set():
+                        return
+                    # A clean end without a stop request is unexpected; reconnect
+                    # from the cursor rather than silently dropping notifications.
+                    delay = 0.5
+                    if stop_event.wait(0.5):
+                        return
+
+        thread = threading.Thread(target=_run, name="orion-ui-event-stream", daemon=True)
+        with self._remote_stream_lock:
+            self._remote_streams.append((stop_event, thread))
+        thread.start()
+
+        def _unsubscribe() -> None:
+            stop_event.set()
+            close_stream = getattr(client, "close_stream", None)
+            if callable(close_stream):
+                close_stream()
+            with self._remote_stream_lock:
+                self._remote_streams = [
+                    entry for entry in self._remote_streams if entry[0] is not stop_event
+                ]
+            thread.join(timeout=2.0)
+
+        return _unsubscribe
 
     @property
     def client(self) -> CoreApiClient | None:
@@ -460,6 +560,12 @@ class CoreStateProvider:
         if self._mode == "remote":
             self._connected = False
             assert self._client is not None
+            with self._remote_stream_lock:
+                streams = list(self._remote_streams)
+                self._remote_streams.clear()
+            for stop_event, _thread in streams:
+                stop_event.set()
+            # Closing the client also unblocks an in-flight stream read.
             self._client.close()
             self._publish_event(
                 Severity.INFO, "ui", "Disconnected from Orion Core; Core continues independently."
@@ -615,16 +721,16 @@ class CoreStateProvider:
         with self._events_lock:
             return tuple(self._events)
 
-    def _publish_event(self, severity: Severity, source: str, message: str) -> None:
+    def _publish_event(self, severity: Severity, source: str, message: str) -> EventRecord:
         with self._events_lock:
-            self._events.append(
-                EventRecord(
-                    event_id=str(uuid.uuid4()),
-                    timestamp=datetime.now(UTC),
-                    severity=severity,
-                    source=source,
-                    message=message,
-                )
+            record = EventRecord(
+                event_id=str(uuid.uuid4()),
+                timestamp=datetime.now(UTC),
+                severity=severity,
+                source=source,
+                message=message,
             )
+            self._events.append(record)
             if len(self._events) > MAX_UI_EVENTS:
                 del self._events[: len(self._events) - MAX_UI_EVENTS]
+            return record

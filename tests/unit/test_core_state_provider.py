@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 from orion.core.service import OrionCore
 from orion.core.services import build_default_services
 from orion.state.models import EventRecord, StatusKind
@@ -102,19 +104,16 @@ def test_embedded_provider_pushes_core_events_and_backfills_startup(tmp_path: Pa
         core.stop()
 
 
-def test_remote_provider_refuses_push_and_keeps_poll_fallback(tmp_path: Path) -> None:
+def test_remote_provider_refuses_push_without_streaming_support(tmp_path: Path) -> None:
     class FakeClient:
         def snapshot(self):
             raise AssertionError("not used")
 
     provider = CoreStateProvider(client=FakeClient())  # type: ignore[arg-type]
 
-    try:
+    with pytest.raises(RuntimeError) as raised:
         provider.subscribe_events(lambda record: None)
-    except RuntimeError as error:
-        assert "embedded" in str(error)
-    else:  # pragma: no cover - the contract must fail loudly
-        raise AssertionError("remote push subscription must not pretend to work")
+    assert "stream" in str(raised.value).lower()
 
 
 def test_core_publishes_task_lifecycle_notifications(tmp_path: Path) -> None:

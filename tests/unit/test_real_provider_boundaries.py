@@ -78,7 +78,8 @@ def test_real_adapters_do_not_import_optional_libraries_at_import_time() -> None
         "import orion.core;"  # pre-existing core/models import-order cycle in this branch
         "import orion.models.host_real, orion.voice.providers_real, "
         "orion.delegation.provider_real, orion.gaming.adapters_real;"
-        "assert not {'torch', 'whisper', 'pyttsx3', 'mss', 'win32gui'} & set(sys.modules);"
+        "assert not {'torch', 'whisper', 'faster_whisper', 'numpy', 'pyttsx3', "
+        "'mss', 'win32gui'} & set(sys.modules);"
         "print('ok')"
     )
     env = os.environ.copy()

@@ -157,7 +157,7 @@ Goal: Production-grade local service behaviour.
 
 Tasks:
 - Implement Windows Credential Manager integration. (done: preferred for new Core tokens, ADR-021)
-- Add push event stream. (done: embedded Core push, ADR-020)
+- Add push event stream. (done: embedded Core push and remote SSE, ADR-020)
 - Keep poll-based resync as fallback. (done: bounded 2 s fallback only when no push)
 - Validate standalone Core lifecycle and recovery.
 
