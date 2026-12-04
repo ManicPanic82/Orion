@@ -7,6 +7,21 @@ from dataclasses import dataclass
 __all__ = ["CapabilityRow", "CapabilityMatrixViewModel"]
 
 
+def _stt_detail() -> str:
+    """Name the actual STT runtime instead of a generic Whisper label."""
+    try:
+        from orion.voice.providers_windows import stt_runtime_name
+
+        runtime = stt_runtime_name()
+    except Exception:  # noqa: BLE001 - diagnostics must not break the matrix
+        runtime = ""
+    if runtime == "faster-whisper":
+        return "faster-whisper (CTranslate2) adapter."
+    if runtime == "openai-whisper":
+        return "openai-whisper adapter."
+    return "Local STT adapter."
+
+
 @dataclass(frozen=True, slots=True)
 class CapabilityRow:
     name: str
@@ -85,7 +100,7 @@ class CapabilityMatrixViewModel:
                 CapabilityRow(
                     "Voice STT",
                     "REAL" if stt_ok else "UNAVAILABLE",
-                    "Whisper adapter." if stt_ok else "Whisper runtime not importable.",
+                    _stt_detail() if stt_ok else "No local STT runtime is importable.",
                 )
             )
             rows.append(
