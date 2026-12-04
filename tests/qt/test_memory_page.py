@@ -223,6 +223,27 @@ def test_memory_page_capture_toggle_changes_state_and_pill(qtbot, tmp_path: Path
     assert _pill(page).text() == "OPERATIONAL"
 
 
+def test_memory_page_excludes_and_includes_a_scope(qtbot, tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    page = MemoryPage(manager)
+    qtbot.addWidget(page)
+    scope_input = page.findChild(QLineEdit, "ExcludedScopeInput")
+    assert scope_input is not None
+
+    scope_input.setText("private")
+    _button(page, "ExcludeScopeButton").click()
+
+    assert manager.excluded_scopes == {"private"}
+    assert "private" in _message(page)
+    assert page._vm.snapshot().excluded_scopes == ("private",)
+
+    _button(page, "IncludeScopeButton").click()
+
+    assert manager.excluded_scopes == set()
+    assert _message(page).startswith("Scope 'private' included")
+    assert page._vm.snapshot().excluded_scopes == ()
+
+
 def test_memory_page_exports_to_the_path_the_user_chose(qtbot, tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     manager.create_memory("export me", scope="global")

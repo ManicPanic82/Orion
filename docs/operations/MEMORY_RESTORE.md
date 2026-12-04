@@ -11,8 +11,11 @@ to operators through a deliberate, reviewed operation rather than a UI click.
 
 ## Current UI behavior
 - The Memory page supports inspection, filtering, correction, soft deletion,
-  permanent deletion with confirmation, capture pause/resume, and JSON export.
-- Scope exclusion is currently display-only in the page.
+  permanent deletion with confirmation, capture pause/resume, JSON export, and
+  editable scope exclusion (exclude/include a scope by name).
+- Scope exclusions and capture state persist under the application data
+  directory in `memory_settings.json`. A corrupt settings file fails closed:
+  capture is paused and no scopes are excluded until the operator fixes it.
 
 ## Future work
 - Add a preview/diff showing what restore would replace.

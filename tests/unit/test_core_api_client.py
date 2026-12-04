@@ -17,8 +17,8 @@ from orion.core.client import (
     CoreApiClient,
     CoreApiConfigError,
     CoreApiConflictError,
-    CoreApiUnavailableError,
     CoreApiTransportError,
+    CoreApiUnavailableError,
     CoreApiValidationError,
     Snapshot,
 )

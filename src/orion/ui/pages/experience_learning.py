@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -229,7 +230,7 @@ class ExperienceLearningPage(QWidget):
             (
                 e
                 for e in experiences
-                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+                if e.experience_id.startswith(exp_id) or e.experience_id[:8] == exp_id
             ),
             None,
         )
@@ -249,7 +250,8 @@ class ExperienceLearningPage(QWidget):
         result = self._vm.review_experience_privacy(exp.experience_id, state)
         self._show_info(
             "Privacy reviewed",
-            f"Experience {result['experience_id'][:8]}... privacy set to {result['privacy_state']}, eligible: {result['eligible_for_training']}",
+            f"Experience {result['experience_id'][:8]}... privacy set to "
+            f"{result['privacy_state']}, eligible: {result['eligible_for_training']}",
         )
         self.refresh()
 
@@ -264,7 +266,7 @@ class ExperienceLearningPage(QWidget):
             (
                 e
                 for e in experiences
-                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+                if e.experience_id.startswith(exp_id) or e.experience_id[:8] == exp_id
             ),
             None,
         )
@@ -282,7 +284,8 @@ class ExperienceLearningPage(QWidget):
         result = self._vm.review_experience_quality(exp.experience_id, state)
         self._show_info(
             "Quality reviewed",
-            f"Experience {result['experience_id'][:8]}... quality set to {result['quality_state']}, eligible: {result['eligible_for_training']}",
+            f"Experience {result['experience_id'][:8]}... quality set to "
+            f"{result['quality_state']}, eligible: {result['eligible_for_training']}",
         )
         self.refresh()
 
@@ -297,7 +300,7 @@ class ExperienceLearningPage(QWidget):
             (
                 e
                 for e in experiences
-                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+                if e.experience_id.startswith(exp_id) or e.experience_id[:8] == exp_id
             ),
             None,
         )
@@ -310,7 +313,8 @@ class ExperienceLearningPage(QWidget):
         result = self._vm.exclude_experience(exp.experience_id)
         self._show_info(
             "Experience excluded",
-            f"Experience {result['experience_id'][:8]}... excluded: {result['excluded']}, eligible: {result['eligible_for_training']}",
+            f"Experience {result['experience_id'][:8]}... excluded: "
+            f"{result['excluded']}, eligible: {result['eligible_for_training']}",
         )
         self.refresh()
 
@@ -325,7 +329,7 @@ class ExperienceLearningPage(QWidget):
             (
                 e
                 for e in experiences
-                if e.experience_id.startswith(exp_id) or exp.experience_id[:8] == exp_id
+                if e.experience_id.startswith(exp_id) or e.experience_id[:8] == exp_id
             ),
             None,
         )
@@ -348,7 +352,9 @@ class ExperienceLearningPage(QWidget):
         result = self._vm.redact_experience(exp.experience_id, field_list)
         self._show_info(
             "Fields redacted",
-            f"Experience {result['experience_id'][:8]}... redacted_fields: {','.join(result['redacted_fields'])}, eligible: {result['eligible_for_training']}",
+            f"Experience {result['experience_id'][:8]}... redacted_fields: "
+            f"{','.join(result['redacted_fields'])}, "
+            f"eligible: {result['eligible_for_training']}",
         )
         self.refresh()
 
@@ -359,8 +365,6 @@ class ExperienceLearningPage(QWidget):
 
     def _get_multiline_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
         """Multiline input dialog for field names."""
-        from PySide6.QtWidgets import QApplication
-
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setText(label)
@@ -410,7 +414,8 @@ class ExperienceLearningPage(QWidget):
             result = self._vm.build_dataset_from_experiences([exp.experience_id], version=version)
             self._show_info(
                 "Dataset built",
-                f"Dataset {result['dataset_id'][:8]}... version {result['version']}, train: {result['train_count']}, eval: {result['eval_count']}",
+                f"Dataset {result['dataset_id'][:8]}... version {result['version']}, "
+                f"train: {result['train_count']}, eval: {result['eval_count']}",
             )
         except Exception as e:
             self._show_info("Error", f"Failed to build dataset: {e}")
@@ -530,7 +535,8 @@ class ExperienceLearningPage(QWidget):
                 )
                 self._show_info(
                     "Promotion successful",
-                    f"Promotion {result['promotion_id'][:8]}... status: {result['status']}, approver: {result['approver']}",
+                    f"Promotion {result['promotion_id'][:8]}... status: "
+                    f"{result['status']}, approver: {result['approver']}",
                 )
                 self.refresh()
             except Exception as e:
@@ -538,8 +544,6 @@ class ExperienceLearningPage(QWidget):
 
     def _get_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
         """Simple input dialog."""
-        from PySide6.QtWidgets import QApplication
-
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setText(label)

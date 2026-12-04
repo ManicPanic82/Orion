@@ -7,7 +7,7 @@ from pathlib import Path
 
 from orion.core.service import OrionCore
 from orion.core.services import build_default_services
-from orion.state.models import StatusKind
+from orion.state.models import EventRecord, StatusKind
 from orion.ui.core_state_provider import CoreStateProvider
 
 
@@ -41,7 +41,10 @@ def test_core_state_provider_submission_requires_explicit_plan_approval(tmp_path
 
         snapshot = provider.snapshot()
         deadline = time.monotonic() + 3
-        while snapshot.tasks and snapshot.tasks[0].state.value not in {"awaiting_approval", "failed"}:
+        while snapshot.tasks and snapshot.tasks[0].state.value not in {
+            "awaiting_approval",
+            "failed",
+        }:
             assert time.monotonic() < deadline, "task did not finish"
             time.sleep(0.01)
             snapshot = provider.snapshot()
@@ -67,3 +70,67 @@ def test_core_state_provider_rejects_empty_command(tmp_path: Path) -> None:
     result = provider.submit_command("   ", "req-2")
     assert result.accepted is False
     assert result.simulated is False
+
+
+# -- push events -----------------------------------------------------------
+
+
+def test_embedded_provider_pushes_core_events_and_backfills_startup(tmp_path: Path) -> None:
+    core = OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
+    provider = CoreStateProvider(core=core)
+    provider.start()
+    received: list[EventRecord] = []
+    try:
+        unsubscribe = provider.subscribe_events(received.append)
+
+        # Backfilled retained events include Core's real startup notification.
+        assert any(record.message.startswith("core.started") for record in received)
+
+        event = core.publish("task.updated", {"task_id": "t-1", "state": "running"})
+        assert received[-1].event_id == event.event_id
+        assert received[-1].message == "task.updated (#2) task_id=t-1 state=running"
+        assert provider.snapshot().events[-1].event_id == event.event_id
+
+        # Duplicate delivery is tolerated by event id.
+        core.event_stream().publish("task.updated", {"task_id": "t-1"}, event_id=event.event_id)
+        assert sum(1 for record in received if record.event_id == event.event_id) == 1
+
+        unsubscribe()
+        core.publish("task.updated", {"task_id": "t-2", "state": "running"})
+        assert all("t-2" not in record.message for record in received)
+    finally:
+        core.stop()
+
+
+def test_remote_provider_refuses_push_and_keeps_poll_fallback(tmp_path: Path) -> None:
+    class FakeClient:
+        def snapshot(self):
+            raise AssertionError("not used")
+
+    provider = CoreStateProvider(client=FakeClient())  # type: ignore[arg-type]
+
+    try:
+        provider.subscribe_events(lambda record: None)
+    except RuntimeError as error:
+        assert "embedded" in str(error)
+    else:  # pragma: no cover - the contract must fail loudly
+        raise AssertionError("remote push subscription must not pretend to work")
+
+
+def test_core_publishes_task_lifecycle_notifications(tmp_path: Path) -> None:
+    core = OrionCore(services=build_default_services(db_path=tmp_path / "orion.db"))
+    core.start()
+    try:
+        core.submit_objective("echo hello")
+        deadline = time.monotonic() + 5
+        types: list[str] = []
+        while time.monotonic() < deadline:
+            types = [event.type for event in core.events.since(0, 200).events]
+            if "task.updated" in types:
+                break
+            time.sleep(0.01)
+        assert "objective.submitted" in types
+        assert "task.queued" in types
+        assert "task.updated" in types
+    finally:
+        core.stop()

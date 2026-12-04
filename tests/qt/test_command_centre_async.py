@@ -82,8 +82,12 @@ def test_task_cancel_control_calls_provider(qtbot) -> None:
     qtbot.waitUntil(lambda: page.cancel_button("task-1") is not None)
     page.cancel_button("task-1").click()
     qtbot.waitUntil(lambda: provider.cancelled == ["task-1"])
-    qtbot.waitUntil(lambda: page.cancel_button("task-1").text() == "Outcome uncertain" or
-                     page.cancel_button("task-1").isHidden())
+    qtbot.waitUntil(
+        lambda: (
+            page.cancel_button("task-1").text() == "Outcome uncertain"
+            or page.cancel_button("task-1").isHidden()
+        )
+    )
 
 
 def test_approval_controls_review_plan_on_worker(qtbot) -> None:
@@ -94,12 +98,23 @@ def test_approval_controls_review_plan_on_worker(qtbot) -> None:
             self.rejected = []
             self.tasks = (
                 TaskSummary(
-                    "task-approval", "Plan task", TaskState.AWAITING_APPROVAL,
-                    plan_hash="digest-1", approval_status="pending",
-                    steps=({"step_id": "step-1", "capability_id": "echo", "input": {"text": "x"},
-                            "expected_outcome": "text returned", "dependencies": (),
+                    "task-approval",
+                    "Plan task",
+                    TaskState.AWAITING_APPROVAL,
+                    plan_hash="digest-1",
+                    approval_status="pending",
+                    steps=(
+                        {
+                            "step_id": "step-1",
+                            "capability_id": "echo",
+                            "input": {"text": "x"},
+                            "expected_outcome": "text returned",
+                            "dependencies": (),
                             "review_preview": "Create text file: note.txt\n+ approved text",
-                            "risk": "low", "approval_required": False},),
+                            "risk": "low",
+                            "approval_required": False,
+                        },
+                    ),
                 ),
             )
 
@@ -121,12 +136,54 @@ def test_approval_controls_review_plan_on_worker(qtbot) -> None:
     page.findChild(QPushButton, "Approve-task-approval").click()
     qtbot.waitUntil(lambda: provider.approved == ("task-approval", "digest-1"))
     assert provider.call_thread != gui_thread
-    assert any(
-        "Create text file: note.txt" in label.text()
-        for label in page.findChildren(QLabel)
-    )
+    assert any("Create text file: note.txt" in label.text() for label in page.findChildren(QLabel))
     assert any(
         "Review preview:" in label.text() and "+ approved text" in label.text()
         for label in page.findChildren(QLabel)
     )
 
+
+# -- push events -----------------------------------------------------------
+
+
+class PushProvider(BlockingProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.listeners: list = []
+        self.snapshots = 0
+        self.unsubscribed = 0
+
+    def snapshot(self) -> AppSnapshot:
+        self.snapshots += 1
+        return super().snapshot()
+
+    def subscribe_events(self, listener):
+        self.listeners.append(listener)
+
+        def _unsubscribe() -> None:
+            self.unsubscribed += 1
+
+        return _unsubscribe
+
+
+def test_command_centre_uses_push_events_instead_of_polling(qtbot) -> None:
+    provider = PushProvider()
+    page = CommandCentrePage(CommandCentreViewModel(provider, ConsoleViewModel()))
+    qtbot.addWidget(page)
+
+    # A real subscription replaces the bounded 2 s poll entirely.
+    assert provider.listeners
+    assert page._timer.isActive() is False
+
+    qtbot.waitUntil(lambda: provider.snapshots > 0)
+    baseline = provider.snapshots
+    provider.listeners[0](object())
+    assert provider.snapshots == baseline + 1
+
+
+def test_command_centre_keeps_bounded_poll_without_push_support(qtbot) -> None:
+    provider = BlockingProvider()
+    page = CommandCentrePage(CommandCentreViewModel(provider, ConsoleViewModel()))
+    qtbot.addWidget(page)
+
+    assert page._timer.isActive() is True

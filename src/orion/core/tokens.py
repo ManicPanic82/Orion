@@ -1,20 +1,24 @@
 """Honest, versioned token-file storage for Orion Core.
 
-On Windows the bearer token is protected with DPAPI (``CryptProtectData`` /
+On Windows the bearer token is preferably stored as a generic Windows
+Credential Manager credential for the current user; the token file then holds
+only the Credential Manager target. If Credential Manager is unavailable or the
+write fails, the token is protected with DPAPI (``CryptProtectData`` /
 ``CryptUnprotectData``, UI forbidden, user scope). The stored file is opaque
 binary with a small versioned prefix::
 
     MAGIC | VERSION | MODE | REASON_LENGTH | REASON (utf-8) | PAYLOAD
 
-The mode and the reason are written into the file, so a plaintext fallback is
-recorded explicitly and is never mislabelled as protected. The reason records
-*why* DPAPI was not used; it never contains the token itself. Existing legacy
-files (a raw token plus a newline) remain readable and are identified as
-``plaintext`` with a legacy reason.
+``MODE`` is ``C`` (Credential Manager), ``D`` (DPAPI) or ``P`` (plaintext). The
+mode and the reason are written into the file, so a fallback is recorded
+explicitly and is never mislabelled as protected. The reason records *why* a
+mode was chosen; it never contains the token itself. Existing legacy files (a
+raw token plus a newline) remain readable and are identified as ``plaintext``
+with a legacy reason.
 
-DPAPI protection is scoped to the current Windows user, so a separate process
-running as the same user can decrypt the file; other users cannot. Same-user
-local access and elevated processes remain a documented residual risk.
+Both backends are user-scoped: a separate process running as the same user can
+read the token; other users cannot. Same-user local access and elevated
+processes remain a documented residual risk.
 
 No function in this module logs or embeds the token in an error message, a
 repr, or a returned diagnostic. Typed errors distinguish empty, corrupt and
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import hashlib
 import os
 import sys
 from ctypes import wintypes
@@ -46,8 +51,19 @@ _MAGIC = b"ORIONTOKEN"
 _VERSION = 1
 _MODE_DPAPI = b"D"
 _MODE_PLAINTEXT = b"P"
+_MODE_CREDMAN = b"C"
 _HEADER_PREFIX = _MAGIC + bytes([_VERSION])
 _REASON_LIMIT = 255
+
+# CRED_TYPE_GENERIC and CRED_PERSIST_LOCAL_MACHINE: a per-user credential that
+# survives logoff and is visible to other processes of the same user. The
+# target is derived from the absolute token-file path, so each Core data
+# directory has an independent credential and no path is stored as a secret.
+_CREDENTIAL_TYPE_GENERIC = 1
+_CREDENTIAL_PERSIST_LOCAL_MACHINE = 2
+_CREDENTIAL_TARGET_PREFIX = "Orion/CoreToken/"
+_CREDENTIAL_USERNAME = "orion-core"
+_ERROR_NOT_FOUND = 1168
 
 # CRYPTPROTECT_UI_FORBIDDEN suppresses DPAPI prompts. CRYPTPROTECT_LOCAL_MACHINE
 # is deliberately NOT set: the blob must remain user-scoped.
@@ -84,6 +100,34 @@ class _DataBlob(ctypes.Structure):
     _fields_ = [
         ("cbData", wintypes.DWORD),
         ("pbData", ctypes.POINTER(ctypes.c_byte)),
+    ]
+
+
+class _FileTime(ctypes.Structure):
+    """Win32 ``FILETIME``; declared locally so import works on every platform."""
+
+    _fields_ = [
+        ("dwLowDateTime", wintypes.DWORD),
+        ("dwHighDateTime", wintypes.DWORD),
+    ]
+
+
+class _CredentialW(ctypes.Structure):
+    """The subset of Win32 ``CREDENTIALW`` used by CredReadW/CredWriteW."""
+
+    _fields_ = [
+        ("Flags", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+        ("TargetName", wintypes.LPWSTR),
+        ("Comment", wintypes.LPWSTR),
+        ("LastWritten", _FileTime),
+        ("CredentialBlobSize", wintypes.DWORD),
+        ("CredentialBlob", ctypes.POINTER(ctypes.c_byte)),
+        ("Persist", wintypes.DWORD),
+        ("AttributeCount", wintypes.DWORD),
+        ("Attributes", ctypes.c_void_p),
+        ("TargetAlias", wintypes.LPWSTR),
+        ("UserName", wintypes.LPWSTR),
     ]
 
 
@@ -185,6 +229,94 @@ def _crypt_unprotect(blob: bytes) -> bytes:
         _free_blob(kernel32, output)
 
 
+def _credential_target(path: Path) -> str:
+    """Stable per-file target name without exposing the token or path."""
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
+    return f"{_CREDENTIAL_TARGET_PREFIX}{digest}"
+
+
+def _credman_support() -> tuple[bool, str]:
+    """Return ``(available, reason)`` for Windows Credential Manager."""
+    if sys.platform != "win32" or not hasattr(ctypes, "WinDLL"):
+        return False, "Windows Credential Manager unavailable (non-Windows host)"
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        for name in ("CredWriteW", "CredReadW", "CredDeleteW", "CredFree"):
+            if not hasattr(advapi32, name):
+                raise AttributeError(f"{name} unavailable")
+    except (OSError, AttributeError) as error:
+        return False, f"Windows Credential Manager unavailable ({type(error).__name__})"
+    return True, ""
+
+
+def _credman_library() -> ctypes.CDLL:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.CredWriteW.argtypes = [ctypes.POINTER(_CredentialW), wintypes.DWORD]
+    advapi32.CredWriteW.restype = wintypes.BOOL
+    advapi32.CredReadW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.POINTER(_CredentialW)),
+    ]
+    advapi32.CredReadW.restype = wintypes.BOOL
+    advapi32.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+    advapi32.CredDeleteW.restype = wintypes.BOOL
+    advapi32.CredFree.argtypes = [ctypes.c_void_p]
+    advapi32.CredFree.restype = None
+    return advapi32
+
+
+def _credman_write(target: str, token: str) -> None:
+    """Store a generic credential for the current Windows user."""
+    advapi32 = _credman_library()
+    blob = token.encode("utf-8")
+    buffer = (ctypes.c_byte * len(blob)).from_buffer_copy(blob)
+    credential = _CredentialW(
+        Flags=0,
+        Type=_CREDENTIAL_TYPE_GENERIC,
+        TargetName=target,
+        Comment="Orion Core bearer token",
+        LastWritten=_FileTime(),
+        CredentialBlobSize=len(blob),
+        CredentialBlob=ctypes.cast(buffer, ctypes.POINTER(ctypes.c_byte)),
+        Persist=_CREDENTIAL_PERSIST_LOCAL_MACHINE,
+        AttributeCount=0,
+        Attributes=None,
+        TargetAlias=None,
+        UserName=_CREDENTIAL_USERNAME,
+    )
+    if not advapi32.CredWriteW(ctypes.byref(credential), 0):
+        raise OSError(ctypes.get_last_error(), "Credential Manager write failed")
+
+
+def _credman_read(target: str) -> bytes:
+    """Read a generic credential. Never includes credential bytes in errors."""
+    advapi32 = _credman_library()
+    credential = ctypes.POINTER(_CredentialW)()
+    if not advapi32.CredReadW(target, _CREDENTIAL_TYPE_GENERIC, 0, ctypes.byref(credential)):
+        raise OSError(ctypes.get_last_error(), "Credential Manager read failed")
+    try:
+        value = credential.contents
+        return ctypes.string_at(value.CredentialBlob, value.CredentialBlobSize)
+    finally:
+        advapi32.CredFree(ctypes.cast(credential, ctypes.c_void_p))
+
+
+def _credman_delete(target: str) -> None:
+    """Best-effort removal of a stale credential."""
+    advapi32 = _credman_library()
+    if advapi32.CredDeleteW(target, _CREDENTIAL_TYPE_GENERIC, 0):
+        return
+    error = ctypes.get_last_error()
+    if error != _ERROR_NOT_FOUND:
+        raise OSError(error, "Credential Manager delete failed")
+
+
 def _read_raw(path: Path) -> bytes:
     try:
         return path.read_bytes()
@@ -207,7 +339,7 @@ def _parse_header(data: bytes, path: Path) -> tuple[str, str, bytes]:
     offset = len(_HEADER_PREFIX)
     mode_byte = data[offset : offset + 1]
     offset += 1
-    if mode_byte not in (_MODE_DPAPI, _MODE_PLAINTEXT):
+    if mode_byte not in (_MODE_DPAPI, _MODE_PLAINTEXT, _MODE_CREDMAN):
         raise TokenFileCorruptError(f"Core token file has an unknown storage mode: {path}")
     reason_length = data[offset]
     offset += 1
@@ -220,7 +352,11 @@ def _parse_header(data: bytes, path: Path) -> tuple[str, str, bytes]:
     payload = data[offset + reason_length :]
     if not payload:
         raise TokenFileEmptyError(f"Core token file has no token payload: {path}")
-    mode = "dpapi" if mode_byte == _MODE_DPAPI else "plaintext"
+    mode = {
+        _MODE_DPAPI: "dpapi",
+        _MODE_PLAINTEXT: "plaintext",
+        _MODE_CREDMAN: "credential_manager",
+    }[mode_byte]
     return mode, reason, payload
 
 
@@ -230,6 +366,23 @@ def _decode_payload(mode: str, payload: bytes, path: Path) -> str:
             token = payload.decode("utf-8").strip()
         except UnicodeDecodeError:
             raise TokenFileCorruptError(f"Core token file is not valid text: {path}") from None
+    elif mode == "credential_manager":
+        try:
+            target = payload.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            raise TokenFileCorruptError(
+                f"Core token file has an invalid Credential Manager target: {path}"
+            ) from None
+        if not target.startswith(_CREDENTIAL_TARGET_PREFIX):
+            raise TokenFileCorruptError(
+                f"Core token file has an invalid Credential Manager target: {path}"
+            )
+        try:
+            token = _credman_read(target).decode("utf-8").strip()
+        except Exception:
+            raise TokenFileCorruptError(
+                f"Core token could not be read from Windows Credential Manager: {path}"
+            ) from None
     else:
         try:
             token = _crypt_unprotect(payload).decode("utf-8").strip()
@@ -260,41 +413,74 @@ def _atomic_write(path: Path, blob: bytes) -> None:
         ) from None
 
 
-def save_token(path: Path, token: str, *, prefer_dpapi: bool = True) -> str:
-    """Write a token and return the *actual* storage mode (``dpapi``/``plaintext``).
+def save_token(
+    path: Path,
+    token: str,
+    *,
+    prefer_dpapi: bool = True,
+    prefer_credential_manager: bool = False,
+) -> str:
+    """Write a token and return the *actual* storage mode.
 
-    A DPAPI failure is not fatal: the token is written in plaintext with an
-    explicit reason in the file header. The caller receives that same mode, so
-    no fallback is ever mislabelled as protected.
+    Modes are ``credential_manager``, ``dpapi`` or ``plaintext``. A failure is
+    never fatal: the next backend is attempted and the reason recorded in the
+    file header. The caller receives the actual mode, so a fallback is never
+    mislabelled as protected.
     """
     if not isinstance(token, str) or not token.strip():
         raise TokenError("Core token must be a non-empty string")
     token = token.strip()
+    path = Path(path)
+    target = _credential_target(path)
 
     mode = "plaintext"
     reason = "DPAPI not requested (prefer_dpapi=False)"
     payload = token.encode("utf-8")
-    if prefer_dpapi:
-        available, reason = _dpapi_support()
+    fallback_note = ""
+
+    if prefer_credential_manager:
+        available, reason = _credman_support()
         if available:
             try:
-                payload = _crypt_protect(payload)
+                _credman_write(target, token)
+            except Exception as error:
+                fallback_note = f"Windows Credential Manager write failed ({type(error).__name__})"
+                reason = f"{fallback_note}; DPAPI attempted"
+            else:
+                mode = "credential_manager"
+                reason = "Windows Credential Manager (generic, current user)"
+                payload = target.encode("utf-8")
+
+    if mode != "credential_manager" and prefer_dpapi:
+        available, dpapi_reason = _dpapi_support()
+        if available:
+            try:
+                payload = _crypt_protect(token.encode("utf-8"))
             except Exception as error:
                 reason = f"DPAPI protection failed ({type(error).__name__}); stored in plaintext"
                 payload = token.encode("utf-8")
             else:
                 mode = "dpapi"
                 reason = "DPAPI user-scope protected"
+                if fallback_note:
+                    reason = f"{reason} ({fallback_note})"
+        else:
+            reason = dpapi_reason
 
+    if mode != "credential_manager" and prefer_credential_manager:
+        # Remove any older credential so a rotated token cannot stay readable
+        # through a stale Credential Manager entry.
+        with contextlib.suppress(Exception):
+            _credman_delete(target)
+
+    mode_byte = {
+        "credential_manager": _MODE_CREDMAN,
+        "dpapi": _MODE_DPAPI,
+        "plaintext": _MODE_PLAINTEXT,
+    }[mode]
     reason_bytes = reason.encode("utf-8")[:_REASON_LIMIT]
-    blob = (
-        _HEADER_PREFIX
-        + (_MODE_DPAPI if mode == "dpapi" else _MODE_PLAINTEXT)
-        + bytes([len(reason_bytes)])
-        + reason_bytes
-        + payload
-    )
-    _atomic_write(Path(path), blob)
+    blob = _HEADER_PREFIX + mode_byte + bytes([len(reason_bytes)]) + reason_bytes + payload
+    _atomic_write(path, blob)
     return mode
 
 

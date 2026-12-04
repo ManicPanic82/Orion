@@ -260,6 +260,32 @@ class MemoryViewModel:
             return f"Permanently deleted memory {_short(memory_id)}."
         return f"Deleted memory {_short(memory_id)}."
 
+    def exclude_scope(self, scope: str) -> str:
+        manager = self._manager
+        if manager is None:
+            return "No memory manager is connected."
+        scope = scope.strip()
+        if not scope:
+            return "Enter a scope name."
+        try:
+            manager.exclude_scope(scope)
+            return f"Scope {scope!r} excluded from capture and retrieval."
+        except Exception as exc:
+            return f"Could not exclude scope: {type(exc).__name__}"
+
+    def include_scope(self, scope: str) -> str:
+        manager = self._manager
+        if manager is None:
+            return "No memory manager is connected."
+        scope = scope.strip()
+        if not scope:
+            return "Enter a scope name."
+        try:
+            manager.include_scope(scope)
+            return f"Scope {scope!r} included again."
+        except Exception as exc:
+            return f"Could not include scope: {type(exc).__name__}"
+
     def set_capture(self, enabled: bool) -> str:
         if not self.is_connected:
             return "Cannot change memory capture: the memory store is not connected."

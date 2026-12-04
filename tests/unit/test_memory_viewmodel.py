@@ -284,3 +284,54 @@ def test_vm_export_failure_is_reported(tmp_path: Path) -> None:
     message = MemoryViewModel(manager).export_to(tmp_path)
 
     assert message.startswith("Could not export memory")
+
+
+# -- scope exclusion -------------------------------------------------------
+
+
+def test_vm_exclude_and_include_scope_change_real_manager_state(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    vm = MemoryViewModel(manager)
+
+    assert vm.exclude_scope("private").startswith("Scope 'private' excluded")
+    assert "private" in manager.excluded_scopes
+    assert vm.snapshot().excluded_scopes == ("private",)
+
+    assert vm.include_scope("private").startswith("Scope 'private' included")
+    assert "private" not in manager.excluded_scopes
+    assert vm.snapshot().excluded_scopes == ()
+
+
+def test_vm_scope_exclusion_rejects_empty_and_missing_manager(tmp_path: Path) -> None:
+    vm = MemoryViewModel(_manager(tmp_path))
+
+    assert vm.exclude_scope("  ") == "Enter a scope name."
+    assert vm.include_scope("") == "Enter a scope name."
+    assert MemoryViewModel(None).exclude_scope("private") == "No memory manager is connected."
+
+
+def test_excluded_scope_persists_across_manager_instances(tmp_path: Path) -> None:
+    db_path = tmp_path / "memory.db"
+    settings = tmp_path / "memory_settings.json"
+    first = MemoryManager(MemoryStore(db_path), settings_path=settings)
+    first.exclude_scope("private")
+    first.pause_capture()
+
+    second = MemoryManager(MemoryStore(db_path), settings_path=settings)
+
+    assert second.excluded_scopes == {"private"}
+    assert second.capture_enabled is False
+    payload = json.loads(settings.read_text(encoding="utf-8"))
+    assert payload["excluded_scopes"] == ["private"]
+    assert payload["capture_enabled"] is False
+
+
+def test_corrupt_settings_fail_closed(tmp_path: Path) -> None:
+    db_path = tmp_path / "memory.db"
+    settings = tmp_path / "memory_settings.json"
+    settings.write_text("{not json", encoding="utf-8")
+
+    manager = MemoryManager(MemoryStore(db_path), settings_path=settings)
+
+    assert manager.capture_enabled is False
+    assert manager.excluded_scopes == set()

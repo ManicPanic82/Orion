@@ -15,6 +15,7 @@ All displayed information originates from real application state.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from enum import StrEnum
 
@@ -47,6 +48,8 @@ from orion.ui.viewmodels.command_centre_vm import (
 from orion.ui.widgets.card import Card
 from orion.ui.widgets.mock_badge import MockBadge
 from orion.ui.widgets.status_pill import StatusPill
+
+logger = logging.getLogger(__name__)
 
 # -- status kind colours -------------------------------------------------------
 
@@ -97,6 +100,10 @@ class CommandCentrePage(QWidget):
     All information originates from real application state.
     """
 
+    # Push events arrive on the Core publishing thread; this signal marshals
+    # them onto the GUI thread before any widget state is touched.
+    _core_event_received = Signal(str)
+
     # -- construction ------------------------------------------------------
 
     def __init__(
@@ -129,14 +136,38 @@ class CommandCentrePage(QWidget):
         self._busy = False
         self._seeded_console = False
         self._timer = QTimer(self)
-        self._timer.setInterval(2000)  # 2-second refresh
+        self._timer.setInterval(2000)  # bounded fallback only
         self._timer.timeout.connect(self.refresh)
+        self._push_unsubscribe: Callable[[], None] | None = None
+        self._core_event_received.connect(self._on_pushed_event)
 
         self._build()
-        self._timer.start()
+        # Prefer real push events. Keep the bounded timer only when the provider
+        # cannot subscribe (remote mode, test doubles, or a failed subscription).
+        self._subscribe_push_events()
+        if self._push_unsubscribe is None:
+            self._timer.start()
         # Defer the first snapshot until construction is complete; starting a
         # QRunnable from inside __init__ can leave it unstarted under PySide6.
         QTimer.singleShot(0, self.refresh)
+
+    def _subscribe_push_events(self) -> None:
+        subscribe = getattr(self._vm.provider, "subscribe_events", None)
+        if not callable(subscribe):
+            return
+        try:
+            self._push_unsubscribe = subscribe(self._on_core_event)
+        except Exception as exc:  # noqa: BLE001 - fall back, never fail the page
+            logger.warning("Event push unavailable; using bounded refresh polling: %s", exc)
+            self._push_unsubscribe = None
+
+    def _on_core_event(self, _record: object) -> None:
+        # Runs on the Core publishing thread; emit only. Do not touch widgets.
+        self._core_event_received.emit("changed")
+
+    def _on_pushed_event(self, _message: str) -> None:
+        # GUI thread: events are notifications, so reload the authoritative snapshot.
+        self.refresh()
 
     # -- construction ------------------------------------------------------
 

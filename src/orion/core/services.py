@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from orion.agent.agent import ResidentAgent
@@ -485,7 +486,10 @@ def build_default_services(
         capability_registry=registry,
         agent=agent,
         learning_manager=learning_manager,
-        memory_manager=MemoryManager(MemoryStore(db_path)),
+        memory_manager=MemoryManager(
+            MemoryStore(db_path),
+            settings_path=_memory_settings_path(db_path),
+        ),
         hardware_manager=hardware_manager,
         project_manager=ProjectManager(),
         workflow_manager=workflow_manager,
@@ -511,6 +515,14 @@ def _register_filesystem_capabilities(
     from orion.capabilities.filesystem import WorkspaceCapabilities
 
     WorkspaceCapabilities(allowed_roots=[str(r) for r in roots]).register(registry)
+
+
+def _memory_settings_path(db_path: Any) -> Path | None:
+    """Persist memory settings beside the database, never for a virtual DB."""
+    path = Path(db_path)
+    if str(path) == ":memory:" or str(path.parent) in {"", "."}:
+        return None
+    return path.parent / "memory_settings.json"
 
 
 def _build_conversation_manager(db_path: Any, model_manager: ModelManager) -> Any:

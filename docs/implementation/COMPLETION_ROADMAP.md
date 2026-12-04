@@ -139,10 +139,10 @@ Exit criteria:
 Goal: User-controllable memory and a clear operational UI.
 
 Tasks:
-- Make scope exclusion editable.
-- Expose restore safely or document why it remains hidden.
-- Add capability matrix (`REAL`, `MOCK`, `UNAVAILABLE`, `UNVALIDATED`).
-- Add provider diagnostics.
+- Make scope exclusion editable. (done: Memory page controls; persisted safely)
+- Expose restore safely or document why it remains hidden. (done: documented in `docs/operations/MEMORY_RESTORE.md`)
+- Add capability matrix (`REAL`, `MOCK`, `UNAVAILABLE`, `UNVALIDATED`). (done: System Monitor capability matrix)
+- Add provider diagnostics. (done: System Monitor capability matrix)
 - Show configured resident model and last health result.
 
 Exit criteria:
@@ -156,9 +156,9 @@ Exit criteria:
 Goal: Production-grade local service behaviour.
 
 Tasks:
-- Implement Windows Credential Manager integration.
-- Add push event stream.
-- Keep poll-based resync as fallback.
+- Implement Windows Credential Manager integration. (done: preferred for new Core tokens, ADR-021)
+- Add push event stream. (done: embedded Core push, ADR-020)
+- Keep poll-based resync as fallback. (done: bounded 2 s fallback only when no push)
 - Validate standalone Core lifecycle and recovery.
 
 Exit criteria:

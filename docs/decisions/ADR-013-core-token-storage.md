@@ -1,5 +1,10 @@
 # ADR-013: Honest, versioned Core token storage
 
+> **Superseded in part by [ADR-021](ADR-021-credential-manager.md):** new
+> standalone Core tokens prefer Windows Credential Manager. The versioned
+> envelope, DPAPI fallback, plaintext honesty and no-secret-in-errors rules in
+> this ADR still apply.
+
 ## Status
 
 Accepted 2026-11-27.

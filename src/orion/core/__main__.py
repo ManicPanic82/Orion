@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None, *, stop_event: threading.Event | None = 
             token = load_token(token_file)
         else:
             token = secrets.token_urlsafe(32)
-            save_token(token_file, token)
+            save_token(token_file, token, prefer_credential_manager=True)
 
         core = OrionCore(
             version=args.version,

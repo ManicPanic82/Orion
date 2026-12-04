@@ -25,13 +25,15 @@ Architecture Decision Records (ADRs) capture decisions that materially affect sy
 | [ADR-010](ADR-010-login-autostart.md) | Per-user login autostart with explicit consent | Accepted |
 | [ADR-011](ADR-011-remote-core-client.md) | Remote Core client mode with snapshot/event resync | Accepted |
 | [ADR-012](ADR-012-opt-in-provider-configuration.md) | Opt-in provider descriptors with programmatic injection | Accepted |
-| [ADR-013](ADR-013-core-token-storage.md) | Versioned DPAPI token storage with honest plaintext fallback | Accepted |
+| [ADR-013](ADR-013-core-token-storage.md) | Versioned DPAPI token storage with honest plaintext fallback | Superseded by ADR-021 |
 | [ADR-014](ADR-014-event-archive.md) | Durable event archive; authoritative state remains in SQLite | Accepted |
 | [ADR-015](ADR-015-capability-reporting.md) | Hardware capability reporting observes, never validates | Accepted |
 | [ADR-016](ADR-016-resident-ai-local-inference.md) | Local OpenAI-compatible inference for Resident AI | Accepted |
 | [ADR-017](ADR-017-approval-driven-capability-execution.md) | Review and approve capability plans before execution | Accepted |
 | [ADR-018](ADR-018-read-only-filesystem-capabilities.md) | Read-only workspace filesystem capabilities | Accepted |
 | [ADR-019](ADR-019-controlled-workspace-writes.md) | Controlled workspace writes | Accepted |
+| [ADR-020](ADR-020-push-event-stream.md) | Push Core events to the embedded Workstation UI | Accepted |
+| [ADR-021](ADR-021-credential-manager.md) | Prefer Windows Credential Manager for the Core token | Accepted |
 
 ## Adding an ADR
 

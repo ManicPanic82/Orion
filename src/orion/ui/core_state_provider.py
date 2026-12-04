@@ -18,6 +18,7 @@ and resumes events from its cursor, reporting gaps instead of inventing events.
 from __future__ import annotations
 
 import secrets
+import threading
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -186,6 +187,7 @@ class CoreStateProvider:
             # token rather than leaving that listener unauthenticated.
             self._core = core or OrionCore(token=token or secrets.token_urlsafe(32))
         self._events: list[EventRecord] = []
+        self._events_lock = threading.RLock()
         self._seen_event_ids: deque[str] = deque(maxlen=MAX_SEEN_EVENT_IDS)
         self._seen_event_set: set[str] = set()
         self._event_cursor = 0
@@ -213,6 +215,40 @@ class CoreStateProvider:
     def mode(self) -> str:
         """``embedded`` or ``remote``."""
         return self._mode
+
+    def subscribe_events(self, listener: Callable[[EventRecord], None]) -> Callable[[], None]:
+        """Register a live push listener for Core events.
+
+        Only embedded mode can offer a real in-process push today; remote mode
+        has no streaming transport and raises so callers keep their bounded
+        poll fallback instead of pretending to be subscribed. The listener runs
+        on the publishing thread, so a UI caller must marshal to its own thread.
+        Backfills retained events first so a late subscriber does not miss
+        startup notifications.
+        """
+        if self._mode != "embedded" or self._core is None:
+            raise RuntimeError("live push events require an embedded Core")
+        stream = self._core.event_stream()
+
+        def _forward(event: OrionEvent) -> None:
+            with self._events_lock:
+                record = self._record_event_locked(event)
+            if record is not None:
+                listener(record)
+
+        # Subscribe before backfilling so no event published in between is lost.
+        # Both paths dedupe under the same lock, so each event notifies once.
+        unsubscribe = stream.subscribe(_forward)
+        with self._events_lock:
+            page = stream.since(0, limit=MAX_UI_EVENTS)
+            backfilled = [
+                record
+                for event in page.events
+                if (record := self._record_event_locked(event)) is not None
+            ]
+        for record in backfilled:
+            listener(record)
+        return unsubscribe
 
     @property
     def client(self) -> CoreApiClient | None:
@@ -277,7 +313,7 @@ class CoreStateProvider:
                 ),
             ),
             tasks=tasks,
-            events=tuple(self._events),
+            events=self._event_snapshot(),
             is_mock=mock,
         )
 
@@ -517,7 +553,7 @@ class CoreStateProvider:
                 detail=snapshot.model_state,
             ),
             tasks=tuple(_api_task_summary(task) for task in snapshot.tasks),
-            events=tuple(self._events),
+            events=self._event_snapshot(),
             is_mock=mock,
         )
 
@@ -548,38 +584,47 @@ class CoreStateProvider:
             task_id=task.task_id,
         )
 
-    def _append_remote_event(self, event: OrionEvent) -> None:
+    def _record_event_locked(self, event: OrionEvent) -> EventRecord | None:
         if event.event_id in self._seen_event_set:
-            return
+            return None
         self._seen_event_set.add(event.event_id)
         self._seen_event_ids.append(event.event_id)
         if len(self._seen_event_set) > MAX_SEEN_EVENT_IDS:
             expired = len(self._seen_event_set) - MAX_SEEN_EVENT_IDS
             for old_id in list(self._seen_event_ids)[:expired]:
                 self._seen_event_set.discard(old_id)
-        self._events.append(
-            EventRecord(
-                event_id=event.event_id,
-                timestamp=event.timestamp,
-                severity=_event_severity(event),
-                source=event.type.split(".", 1)[0] or "core",
-                message=_event_message(event),
-            )
+        record = EventRecord(
+            event_id=event.event_id,
+            timestamp=event.timestamp,
+            severity=_event_severity(event),
+            source=event.type.split(".", 1)[0] or "core",
+            message=_event_message(event),
         )
+        self._events.append(record)
         if len(self._events) > MAX_UI_EVENTS:
             del self._events[: len(self._events) - MAX_UI_EVENTS]
+        return record
+
+    def _append_remote_event(self, event: OrionEvent) -> None:
+        with self._events_lock:
+            self._record_event_locked(event)
 
     # -- local client-side events -----------------------------------------
 
+    def _event_snapshot(self) -> tuple[EventRecord, ...]:
+        with self._events_lock:
+            return tuple(self._events)
+
     def _publish_event(self, severity: Severity, source: str, message: str) -> None:
-        self._events.append(
-            EventRecord(
-                event_id=str(uuid.uuid4()),
-                timestamp=datetime.now(UTC),
-                severity=severity,
-                source=source,
-                message=message,
+        with self._events_lock:
+            self._events.append(
+                EventRecord(
+                    event_id=str(uuid.uuid4()),
+                    timestamp=datetime.now(UTC),
+                    severity=severity,
+                    source=source,
+                    message=message,
+                )
             )
-        )
-        if len(self._events) > MAX_UI_EVENTS:
-            del self._events[: len(self._events) - MAX_UI_EVENTS]
+            if len(self._events) > MAX_UI_EVENTS:
+                del self._events[: len(self._events) - MAX_UI_EVENTS]

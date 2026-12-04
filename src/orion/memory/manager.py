@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
+from pathlib import Path
 from typing import Any
 
 from orion.memory.models import MemoryCategory, MemoryRecord, MemorySensitivity, MemoryState
@@ -29,11 +31,40 @@ class MemoryManager:
         *,
         capture_enabled: bool = True,
         excluded_scopes: set[str] | None = None,
+        settings_path: str | Path | None = None,
     ) -> None:
         self.store = store
         self.capture_enabled = capture_enabled
         self.excluded_scopes: set[str] = set(excluded_scopes or set())
+        self._settings_path = Path(settings_path) if settings_path is not None else None
         self._lock = threading.RLock()
+        if self._settings_path is not None and self._settings_path.exists():
+            try:
+                payload = json.loads(self._settings_path.read_text(encoding="utf-8"))
+                self.capture_enabled = bool(payload.get("capture_enabled", capture_enabled))
+                self.excluded_scopes = {
+                    str(scope)
+                    for scope in payload.get("excluded_scopes", ())
+                    if isinstance(scope, str) and scope
+                }
+            except Exception:
+                # Corrupt settings must not widen exclusions or capture.
+                self.capture_enabled = False
+                self.excluded_scopes = set()
+
+    def _save_settings(self) -> None:
+        if self._settings_path is None:
+            return
+        with self._lock:
+            payload = {
+                "schema_version": 1,
+                "capture_enabled": self.capture_enabled,
+                "excluded_scopes": sorted(self.excluded_scopes),
+            }
+            self._settings_path.parent.mkdir(parents=True, exist_ok=True)
+            self._settings_path.write_text(
+                json.dumps(payload, sort_keys=True, ensure_ascii=False), encoding="utf-8"
+            )
 
     def _check_sensitive(self, content: str) -> None:
         for pat in SECRET_PATTERNS:
@@ -130,16 +161,24 @@ class MemoryManager:
         return [r for r in results if r.scope not in self.excluded_scopes]
 
     def exclude_scope(self, scope: str) -> None:
-        self.excluded_scopes.add(scope)
+        with self._lock:
+            self.excluded_scopes.add(scope)
+        self._save_settings()
 
     def include_scope(self, scope: str) -> None:
-        self.excluded_scopes.discard(scope)
+        with self._lock:
+            self.excluded_scopes.discard(scope)
+        self._save_settings()
 
     def pause_capture(self) -> None:
-        self.capture_enabled = False
+        with self._lock:
+            self.capture_enabled = False
+        self._save_settings()
 
     def resume_capture(self) -> None:
-        self.capture_enabled = True
+        with self._lock:
+            self.capture_enabled = True
+        self._save_settings()
 
     def export(self) -> list[dict[str, Any]]:
         return [r.as_dict() for r in self.list_all(include_deleted=True)]

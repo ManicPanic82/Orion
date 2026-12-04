@@ -464,27 +464,49 @@ class OrionCore:
             else:
                 self._services.agent.claim_task(task_id)
                 worker = self._services.agent.run_claimed_task
+            self._publish_task_state("task.queued", task_id)
             try:
-                self._task_workers.submit(worker, task_id)
+                future = self._task_workers.submit(worker, task_id)
             except Exception:
                 # No worker accepted the claim, so it is safe to request and
                 # confirm cancellation before any capability can start.
                 self._services.agent.cancel_task(task_id)
                 self._services.task_manager.finish_cancellation(task_id)
                 raise
+            # Workers mutate the authoritative task ledger off the GUI thread.
+            # Publish a notification when each finishes so clients reload state
+            # instead of polling for it.
+            future.add_done_callback(
+                lambda _future, claimed_id=task_id: self._publish_task_updated(claimed_id)
+            )
         return self._services.task_manager.get_task(task_id)
+
+    def _publish_task_state(self, event_type: str, task_id: str) -> None:
+        """Publish a task notification without making it authoritative."""
+        with suppress(Exception):
+            task = self._services.task_manager.get_task(task_id)
+            self._publish(event_type, {"task_id": task.task_id, "state": task.state.value})
+
+    def _publish_task_updated(self, task_id: str) -> None:
+        # Notification failure must never turn a completed task into a failure.
+        self._publish_task_state("task.updated", task_id)
 
     def approve_task(self, task_id: str, plan_hash: str) -> Task:
         """Approve the exact displayed plan and queue it for execution."""
         task = self._services.agent.approve_plan(task_id, plan_hash)
+        self._publish_task_state("task.approved", task.task_id)
         return self.start_task(task.task_id)
 
     def reject_task(self, task_id: str) -> Task:
-        return self._services.agent.reject_plan(task_id)
+        task = self._services.agent.reject_plan(task_id)
+        self._publish_task_state("task.rejected", task.task_id)
+        return task
 
     def cancel_task(self, task_id: str) -> Task:
         """Cancel a task through the resident agent."""
-        return self._services.agent.cancel_task(task_id)
+        task = self._services.agent.cancel_task(task_id)
+        self._publish_task_state("task.cancelled", task.task_id)
+        return task
 
     def conversation_list_payload(self) -> list[dict[str, str]]:
         return [

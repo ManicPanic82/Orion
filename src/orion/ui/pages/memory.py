@@ -274,6 +274,20 @@ class MemoryPage(QWidget):
         self._export_button.clicked.connect(self._on_export)
         row.addWidget(self._export_button, 0)
 
+        self._scope_input = QLineEdit(self)
+        self._scope_input.setObjectName("ExcludedScopeInput")
+        self._scope_input.setPlaceholderText("Scope to exclude")
+        self._scope_input.setMaximumWidth(180)
+        row.addWidget(self._scope_input, 0)
+        self._exclude_button = QPushButton("Exclude scope", self)
+        self._exclude_button.setObjectName("ExcludeScopeButton")
+        self._exclude_button.clicked.connect(self._on_exclude_scope)
+        row.addWidget(self._exclude_button, 0)
+        self._include_button = QPushButton("Include scope", self)
+        self._include_button.setObjectName("IncludeScopeButton")
+        self._include_button.clicked.connect(self._on_include_scope)
+        row.addWidget(self._include_button, 0)
+
         row.addStretch(1)
         self._refresh_button = QPushButton("Refresh", self)
         self._refresh_button.setObjectName("RefreshButton")
@@ -434,6 +448,12 @@ class MemoryPage(QWidget):
 
     def _on_toggle_capture(self) -> None:
         self._apply(self._vm.set_capture(not self._capture_enabled))
+
+    def _on_exclude_scope(self) -> None:
+        self._apply(self._vm.exclude_scope(self._scope_input.text()))
+
+    def _on_include_scope(self) -> None:
+        self._apply(self._vm.include_scope(self._scope_input.text()))
 
     def _on_export(self) -> None:
         destination = self.choose_export_path()

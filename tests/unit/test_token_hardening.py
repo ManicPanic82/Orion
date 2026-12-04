@@ -189,6 +189,87 @@ def test_save_rejects_an_empty_token(tmp_path: Path) -> None:
         tokens.save_token(tmp_path / "core.token", "   ")
 
 
+# -- Windows Credential Manager -------------------------------------------
+
+
+@pytest.fixture()
+def fake_credman(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    """Deterministic stand-in for CredWriteW/CredReadW/CredDeleteW."""
+    store: dict[str, bytes] = {}
+
+    def available() -> tuple[bool, str]:
+        return True, ""
+
+    def write(target: str, token: str) -> None:
+        store[target] = token.encode("utf-8")
+
+    def read(target: str) -> bytes:
+        if target not in store:
+            raise OSError(1168, "credential not found")
+        return store[target]
+
+    def delete(target: str) -> None:
+        store.pop(target, None)
+
+    monkeypatch.setattr(tokens, "_credman_support", available)
+    monkeypatch.setattr(tokens, "_credman_write", write)
+    monkeypatch.setattr(tokens, "_credman_read", read)
+    monkeypatch.setattr(tokens, "_credman_delete", delete)
+    return store
+
+
+def test_credential_manager_round_trip_reports_actual_mode(
+    tmp_path: Path, fake_credman: dict[str, bytes]
+) -> None:
+    token = _random_token()
+    path = tmp_path / "core.token"
+
+    assert tokens.save_token(path, token, prefer_credential_manager=True) == ("credential_manager")
+    # The token lives in Credential Manager, not in the file.
+    assert token.encode("utf-8") not in path.read_bytes()
+    assert set(fake_credman) == {tokens._credential_target(path)}
+    assert tokens.load_token(path) == token
+
+    info = tokens.inspect_token_file(path)
+    assert info.mode == "credential_manager"
+    assert "Credential Manager" in info.reason
+    assert token not in info.reason
+
+
+def test_credential_manager_failure_falls_back_to_dpapi(
+    tmp_path: Path,
+    fake_dpapi: object,
+    fake_credman: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _random_token()
+    path = tmp_path / "core.token"
+
+    def denied(_target: str, _token: str) -> None:
+        raise RuntimeError("access denied")
+
+    monkeypatch.setattr(tokens, "_credman_write", denied)
+
+    assert tokens.save_token(path, token, prefer_credential_manager=True) == "dpapi"
+    info = tokens.inspect_token_file(path)
+    assert info.mode == "dpapi"
+    assert "Credential Manager write failed (RuntimeError)" in info.reason
+    assert fake_credman == {}
+    assert tokens.load_token(path) == token
+
+
+def test_missing_credential_entry_fails_closed(
+    tmp_path: Path, fake_credman: dict[str, bytes]
+) -> None:
+    path = tmp_path / "core.token"
+    tokens.save_token(path, _random_token(), prefer_credential_manager=True)
+    fake_credman.clear()
+
+    with pytest.raises(TokenFileCorruptError) as raised:
+        tokens.load_token(path)
+    assert "Credential Manager" in str(raised.value)
+
+
 def test_remote_workstation_builds_client_with_the_loaded_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_dpapi: object
 ) -> None:
