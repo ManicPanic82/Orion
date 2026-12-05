@@ -19,12 +19,12 @@ controlled workspace writes, real local inference via Ollama, and an honest UI.
 Goal: Orion uses a validated real model by default for planning and chat.
 
 Tasks:
-- Select resident model profile (`qwen2.5-coder:3b` recommended for 4 GiB).
-- Add provider configuration and startup loading for the real model host.
-- Wire `ModelPlanner` as the planner when a real model is ready.
-- Validate plan generation, tool selection, and task execution with the real model.
+- Select resident model profile (`qwen2.5-coder:3b` recommended for 4 GiB). (done: selected and loaded)
+- Add provider configuration and startup loading for the real model host. (done: `build_default_services` + `OrionCore.start`, ADR/provider doc)
+- Wire `ModelPlanner` as the planner when a real model is ready. (done)
+- Validate plan generation, tool selection, and task execution with the real model. (done: chat and plan generation validated live; execution remains approval-gated, `docs/implementation/MODEL_RUNTIME_VALIDATION.md`)
 - Add model health, timeout, cancellation, and recovery handling.
-- Update README and UI to show configured model status.
+- Update README and UI to show configured model status. (done: capability matrix reports the loaded profile)
 
 Exit criteria:
 - Core starts READY with a real non-mock model.
@@ -38,7 +38,7 @@ Goal: Push-to-talk voice works through the same command interface as text.
 Tasks:
 - Implement real STT and TTS adapters.
 - Add microphone capture and privacy state.
-- Add global shortcut and interrupt/stop-speaking.
+- Add global shortcut and interrupt/stop-speaking. (done: in-app window shortcuts Ctrl+Shift+M / Ctrl+Shift+T plus Voice page buttons; not an OS-wide hotkey)
 - Route voice requests through the same agent API.
 - Handle voice provider failure without breaking text.
 
