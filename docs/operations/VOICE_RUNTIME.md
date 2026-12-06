@@ -11,9 +11,49 @@ transcript or spoken response.
 ```
 
 ## TTS (working)
+
 - Runtime: `pyttsx3` 2.99 with Windows SAPI voices.
-- Verified with two installed voices on this workstation.
-- Provider: `RealTTSProvider`, `is_mock=False`, `is_available=True`.
+- Provider: `RealTTSProvider`, `is_mock=False`, `is_available=True`,
+  `health=True`, two installed SAPI voices (David, Zira).
+- `_speak_with_pyttsx3` initialises COM (`pythoncom.CoInitialize`) on the
+  speaking thread. Agent replies are spoken from worker threads; without this
+  SAPI never delivers its stream/word events and `runAndWait()` blocks forever.
+- The `started-word` callback accepts pyttsx3's keyword arguments
+  (`name`/`location`/`length`) and calls `engine.stop()` as soon as the stop
+  event is set, so `stop_speaking()` interrupts within one word.
+- COM is always uninitialised in a `finally` block, including when the engine
+  cannot be created.
+
+### Live validation (2026-12-06)
+
+```powershell
+$env:PYTHONPATH = "src"
+.\\.venv\\Scripts\\python.exe C:\\Users\\Richard\\AppData\\Local\\Temp\\opencode\\orion_voice_tts_live_check.py
+```
+
+Observed on this workstation (GTX 1660 machine, default SAPI voice):
+
+```text
+provider=RealTTSProvider mock=False available=True
+case=natural ok=True finished=True seconds=2.75 tts_state=idle last_error=None
+case=interrupted ok=True finished=True stop_call_seconds=0.000 total_seconds=0.50 tts_state=interrupted last_error=None
+```
+
+The natural case spoke a short sentence to completion. The interrupt case
+started a long utterance, waited 0.5 s, called `VoiceManager.stop_speaking()`
+and the speaking thread finished immediately with state `interrupted`. Before
+the fix this same check left the speaking thread alive after a 10 s join and
+`stop()` returned without ending speech.
+
+### Limits
+
+- Speech output is not yet triggered automatically by assistant replies; the
+  manager/provider and the Voice page controls are wired, but nothing in the
+  agent calls `VoiceManager.speak`. Do not describe the resident assistant as
+  speaking on its own.
+- Interruption granularity is one SAPI word event. A long pause between words
+  delays the stop slightly; there is no OS-level audio-device flush.
+
 
 ## STT (working, CPU)
 
@@ -78,3 +118,12 @@ model when accuracy matters more than latency.
 - `av` must stay below 16: faster-whisper 1.2.x calls
   `av.open(..., metadata_errors=...)`, which av 16+ removed.
 - Audio is never written to disk by the adapter (`AudioRetention.NONE`).
+- This workstation exposes **no audio input device** (`sounddevice` reports
+  `default_input_device = -1` and no device with input channels). The
+  push-to-talk state machine and in-memory buffering are therefore exercised
+  with provider-supplied audio, not with a live microphone. No capture source
+  is currently attached to `VoiceManager`, so a real microphone press will not
+  produce audio until a capture backend is added and tested on hardware with an
+  input device. Do not describe push-to-talk as producing live transcripts on
+  this machine.
+

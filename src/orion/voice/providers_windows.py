@@ -244,20 +244,31 @@ def create_stt_provider() -> RealSTTProvider:
 
 
 def _speak_with_pyttsx3(text: str, stop_event: threading.Event) -> None:
+    import pythoncom
     import pyttsx3
 
-    engine = pyttsx3.init()
-    engine.setProperty("rate", 180)
+    # pyttsx3/comtypes requires COM to be initialised on the thread that both
+    # creates and drives the SAPI engine. Agent replies arrive on worker
+    # threads, so without this the engine can block forever waiting for events
+    # that are never pumped.
+    pythoncom.CoInitialize()
+    try:
+        engine = pyttsx3.init()
+        engine.setProperty("rate", 180)
 
-    def on_word(_name: str, _position: int, _length: int) -> None:
+        def on_word(name: str | None = None, location: int = 0, length: int = 0) -> None:
+            # The SAPI driver emits started-word for both stream and word
+            # events; check the interrupt flag on every one of them.
+            if stop_event.is_set():
+                engine.stop()
+
+        engine.connect("started-word", on_word)
+        engine.say(text)
+        engine.runAndWait()
         if stop_event.is_set():
             engine.stop()
-
-    engine.connect("started-word", on_word)
-    engine.say(text)
-    engine.runAndWait()
-    if stop_event.is_set():
-        engine.stop()
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def _stop_pyttsx3() -> None:

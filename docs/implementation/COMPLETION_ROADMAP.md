@@ -36,11 +36,11 @@ Exit criteria:
 Goal: Push-to-talk voice works through the same command interface as text.
 
 Tasks:
-- Implement real STT and TTS adapters.
-- Add microphone capture and privacy state.
-- Add global shortcut and interrupt/stop-speaking. (done: in-app window shortcuts Ctrl+Shift+M / Ctrl+Shift+T plus Voice page buttons; not an OS-wide hotkey)
-- Route voice requests through the same agent API.
-- Handle voice provider failure without breaking text.
+- Implement real STT and TTS adapters. (done: faster-whisper/CTranslate2 STT and pyttsx3/SAPI TTS; live evidence in `docs/operations/VOICE_RUNTIME.md`)
+- Add microphone capture and privacy state. (partial: privacy state and the bounded in-memory capture state machine exist; this workstation has no input device, so no live microphone source is attached)
+- Add global shortcut and interrupt/stop-speaking. (done: in-app window shortcuts Ctrl+Shift+M / Ctrl+Shift+T plus Voice page buttons; not an OS-wide hotkey; TTS interrupt live-validated at 0.5 s)
+- Route voice requests through the same agent API. (done: `voice_manager.message_callback` accepts an objective)
+- Handle voice provider failure without breaking text. (done: fail-closed providers and unit coverage)
 
 Exit criteria:
 - Voice request and typed request reach the same agent API.
@@ -53,11 +53,11 @@ Exit criteria:
 Goal: Orion can delegate suitable work to an external main agent.
 
 Tasks:
-- Implement a real external transport adapter.
-- Add structured task handoff.
-- Add progress and result retrieval.
-- Verify returned work before treating it complete.
-- Enforce permission inheritance.
+- Implement a real external transport adapter. (done: local model transport in `LocalDelegationTransport`; external endpoint remains injectable, `docs/implementation/DELEGATION_RUNTIME_VALIDATION.md`)
+- Add structured task handoff. (done: `DelegationHandoff`, caller permission context deliberately not forwarded)
+- Add progress and result retrieval. (done: non-blocking `submit` + authoritative `progress`; live check completed in 0.54 s)
+- Verify returned work before treating it complete. (done: explicit verifier; default requires completed + artifacts)
+- Enforce permission inheritance. (done: gateway-bound, per-operation grant, fail closed)
 
 Exit criteria:
 - Delegations are traceable to parent tasks.

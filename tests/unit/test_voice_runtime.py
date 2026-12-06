@@ -6,6 +6,7 @@ import io
 import math
 import struct
 import sys
+import threading
 import types
 import wave
 
@@ -186,3 +187,85 @@ def test_model_choice_is_overridable_by_environment(
     transcript = voice._transcribe_with_whisper(_pcm(*([4000] * 1600)))
     assert captured["model"] == "small.en"
     assert transcript.text == "ok"
+
+
+# -- text to speech -------------------------------------------------------
+
+
+class _FakeEngine:
+    def __init__(self) -> None:
+        self.callbacks: dict[str, object] = {}
+        self.said: list[str] = []
+        self.stop_calls = 0
+        self.rate: tuple[str, int] | None = None
+
+    def setProperty(self, name: str, value: int) -> None:  # noqa: N802 - pyttsx3 API
+        self.rate = (name, value)
+
+    def connect(self, topic: str, callback: object) -> None:
+        self.callbacks[topic] = callback
+
+    def say(self, text: str) -> None:
+        self.said.append(text)
+
+    def runAndWait(self) -> None:  # noqa: N802 - pyttsx3 API
+        callback = self.callbacks.get("started-word")
+        if callable(callback):
+            # Exactly how pyttsx3's SAPI driver notifies word events.
+            callback(name=None, location=0, length=0)
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+
+
+def _fake_tts_modules(
+    monkeypatch: pytest.MonkeyPatch, engine: _FakeEngine, calls: list[str]
+) -> None:
+    pythoncom = types.SimpleNamespace(
+        CoInitialize=lambda: calls.append("init"),
+        CoUninitialize=lambda: calls.append("uninit"),
+    )
+    pyttsx3 = types.SimpleNamespace(init=lambda: engine)
+    monkeypatch.setitem(sys.modules, "pythoncom", pythoncom)
+    monkeypatch.setitem(sys.modules, "pyttsx3", pyttsx3)
+
+
+def test_tts_initialises_com_and_interrupts_on_word_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """COM must be initialised per thread and the word callback must be keyword-safe."""
+    engine = _FakeEngine()
+    calls: list[str] = []
+    _fake_tts_modules(monkeypatch, engine, calls)
+    stop_event = threading.Event()
+    stop_event.set()
+
+    voice._speak_with_pyttsx3("hello", stop_event)
+
+    assert calls == ["init", "uninit"]
+    assert engine.said == ["hello"]
+    assert engine.rate == ("rate", 180)
+    assert engine.stop_calls >= 1
+
+
+def test_tts_uninitialises_com_even_when_the_engine_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def unavailable() -> _FakeEngine:
+        raise RuntimeError("no SAPI voices")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "pythoncom",
+        types.SimpleNamespace(
+            CoInitialize=lambda: calls.append("init"),
+            CoUninitialize=lambda: calls.append("uninit"),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "pyttsx3", types.SimpleNamespace(init=unavailable))
+
+    with pytest.raises(RuntimeError):
+        voice._speak_with_pyttsx3("hello", threading.Event())
+    assert calls == ["init", "uninit"]
