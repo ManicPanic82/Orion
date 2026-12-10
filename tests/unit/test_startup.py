@@ -28,6 +28,21 @@ def _registration(registry: FakeRegistry) -> StartupRegistration:
     return StartupRegistration(registry, COMMAND)
 
 
+class FakeApproval:
+    """Mirrors Windows' Startup Apps enabled/disabled state."""
+
+    def __init__(self, enabled: bool | None = None) -> None:
+        self.enabled = enabled
+        self.writes: list[bool] = []
+
+    def is_enabled(self, _name: str) -> bool | None:
+        return self.enabled
+
+    def set_enabled(self, _name: str, enabled: bool) -> None:
+        self.writes.append(enabled)
+        self.enabled = enabled
+
+
 # -- command construction ---------------------------------------------------
 
 
@@ -236,6 +251,61 @@ def test_mark_prompted_persists_once(tmp_path: Path) -> None:
 
     reloaded = SettingsStore(tmp_path / "settings.json").load()
     assert reloaded.settings.startup.prompted is True
+
+
+# -- Windows Startup Apps state ---------------------------------------------
+
+
+def test_status_reports_an_entry_disabled_in_windows(tmp_path: Path) -> None:
+    registry = FakeRegistry({VALUE_NAME: COMMAND})
+    registration = StartupRegistration(registry, COMMAND, approval=FakeApproval(False))
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = Settings()
+    store.save(settings)
+
+    status = StartupController(registration, settings, store).status()
+
+    assert status.matches_expected is True
+    assert status.windows_enabled is False
+    assert "disabled in Windows Startup Apps" in status.note
+
+
+def test_set_enabled_true_repairs_a_windows_disabled_entry(tmp_path: Path) -> None:
+    registry = FakeRegistry({VALUE_NAME: COMMAND})
+    approval = FakeApproval(False)
+    registration = StartupRegistration(registry, COMMAND, approval=approval)
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = Settings()
+    store.save(settings)
+
+    status = StartupController(registration, settings, store).set_enabled(True)
+
+    assert approval.writes == [True]
+    assert approval.enabled is True
+    assert status.windows_enabled is True
+    assert status.error is None
+
+
+def test_set_enabled_true_does_not_touch_an_already_enabled_entry(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    approval = FakeApproval(True)
+    registration = StartupRegistration(registry, COMMAND, approval=approval)
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = Settings()
+    store.save(settings)
+
+    StartupController(registration, settings, store).set_enabled(True)
+
+    assert approval.writes == []
+
+
+def test_approval_binary_state_is_parsed_conservatively() -> None:
+    from orion.startup import _approval_state
+
+    assert _approval_state(b"\x02\x00\x00\x00") is True
+    assert _approval_state(b"\x03\x00\x00\x00") is False
+    assert _approval_state(b"") is None
+    assert _approval_state(b"\x06\x00\x00\x00") is None
 
 
 @pytest.mark.parametrize("desired", [True, False])

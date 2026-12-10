@@ -29,6 +29,7 @@ from orion.single_instance import SingleInstanceGuard
 from orion.startup import (
     StartupController,
     StartupRegistration,
+    WinRegApprovalBackend,
     WinRegBackend,
     resolve_launch_command,
 )
@@ -194,7 +195,7 @@ def build_startup(store: SettingsStore, settings: Settings) -> StartupController
     command = resolve_launch_command()
     log.info("login launch command: %s", command)
     return StartupController(
-        StartupRegistration(WinRegBackend(), command),
+        StartupRegistration(WinRegBackend(), command, approval=WinRegApprovalBackend()),
         settings,
         store,
     )
