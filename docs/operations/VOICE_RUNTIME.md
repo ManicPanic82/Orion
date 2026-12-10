@@ -47,10 +47,12 @@ the fix this same check left the speaking thread alive after a 10 s join and
 
 ### Limits
 
-- Speech output is not yet triggered automatically by assistant replies; the
-  manager/provider and the Voice page controls are wired, but nothing in the
-  agent calls `VoiceManager.speak`. Do not describe the resident assistant as
-  speaking on its own.
+- Speech output is opt-in: the Resident AI page has a "Speak replies" toggle
+  (default off) that reads each completed assistant reply aloud on a worker
+  thread, plus a "Stop speaking" control that calls `VoiceManager.stop_speaking`.
+  Failed and cancelled turns are never spoken. The toggle is disabled with a
+  visible reason when no voice service is reachable (including remote mode), when
+  TTS is unavailable, or when the TTS provider is a labelled mock.
 - Interruption granularity is one SAPI word event. A long pause between words
   delays the stop slightly; there is no OS-level audio-device flush.
 

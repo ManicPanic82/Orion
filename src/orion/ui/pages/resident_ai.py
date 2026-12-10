@@ -8,6 +8,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from orion.state.models import ComponentStatus, StatusKind
 from orion.ui.viewmodels.resident_ai_vm import ResidentAIViewModel
+from orion.ui.viewmodels.resident_ai_voice_vm import ResidentAIVoiceViewModel
 from orion.ui.widgets.card import Card
 from orion.ui.widgets.status_pill import StatusPill
 
@@ -49,10 +51,17 @@ class _Worker(QRunnable):
 class ResidentAIChatPage(QWidget):
     """All model and Core calls run on workers; streamed deltas return via Qt signals."""
 
-    def __init__(self, view_model: ResidentAIViewModel, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        view_model: ResidentAIViewModel,
+        parent: QWidget | None = None,
+        *,
+        voice: ResidentAIVoiceViewModel | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("ResidentAIChatPage")
         self._vm = view_model
+        self._voice = voice or ResidentAIVoiceViewModel()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)
         self._generation_active = False
@@ -136,6 +145,28 @@ class ResidentAIChatPage(QWidget):
         input_row.addWidget(self._create_task)
         outer.addLayout(input_row)
 
+        voice_row = QHBoxLayout()
+        voice_row.setSpacing(8)
+        self._speak_toggle = QCheckBox("Speak replies", self)
+        self._speak_toggle.setObjectName("SpeakRepliesToggle")
+        self._speak_toggle.setChecked(False)
+        self._speak_toggle.setToolTip(
+            "Read completed assistant replies aloud using the local text-to-speech voice."
+        )
+        self._speak_toggle.toggled.connect(self._on_speak_toggled)
+        voice_row.addWidget(self._speak_toggle)
+        self._stop_speaking = QPushButton("Stop speaking", self)
+        self._stop_speaking.setObjectName("StopSpeakingButton")
+        self._stop_speaking.clicked.connect(self._stop_speaking_clicked)
+        voice_row.addWidget(self._stop_speaking)
+        self._voice_status = QLabel("", self)
+        self._voice_status.setObjectName("ResidentAIVoiceStatus")
+        self._voice_status.setProperty("role", "muted")
+        self._voice_status.setWordWrap(True)
+        voice_row.addWidget(self._voice_status, 1)
+        outer.addLayout(voice_row)
+        self._sync_voice_state()
+
         self._sync_send_state()
         self._refresh_status()
         self.refresh()
@@ -203,6 +234,7 @@ class ResidentAIChatPage(QWidget):
             self._new_conversation.setEnabled(True)
             self._conversation_picker.setEnabled(True)
             self._error_label.setText("")
+            self._maybe_speak(result)
             self._sync_send_state()
         elif operation == "cancel":
             self._error_label.setText("Stop requested. Waiting for generation to stop…")
@@ -211,6 +243,9 @@ class ResidentAIChatPage(QWidget):
         self._sync_send_state()
 
     def _failed(self, operation: str, message: str) -> None:
+        if operation == "speak":
+            self._voice_status.setText(f"Could not speak the reply: {message}")
+            return
         if operation == "load":
             self._loading = False
         if operation == "generate":
@@ -343,6 +378,51 @@ class ResidentAIChatPage(QWidget):
         self._error_label.setText("Stopping generation…")
         self._start("cancel", self._vm.cancel_generation)
 
+    # -- spoken replies ----------------------------------------------------
+
+    def _sync_voice_state(self) -> None:
+        available = self._voice.is_available
+        self._speak_toggle.setEnabled(available)
+        self._stop_speaking.setEnabled(available)
+        if available:
+            self._voice_status.setText("Completed replies can be read aloud.")
+        else:
+            self._speak_toggle.setChecked(False)
+            self._voice_status.setText(self._voice.unavailable_reason)
+
+    def _on_speak_toggled(self, checked: bool) -> None:
+        if not checked:
+            # Turning the toggle off must also silence a reply already speaking.
+            self._voice.stop()
+
+    def _stop_speaking_clicked(self) -> None:
+        # stop_speaking only sets the provider interrupt event, so it is prompt
+        # enough for the GUI thread; the blocking speak() stays on a worker.
+        self._voice.stop()
+        self._voice_status.setText("Speech stop requested.")
+
+    def _maybe_speak(self, messages) -> None:
+        if not self._speak_toggle.isChecked() or not self._voice.is_available:
+            return
+        reply = self._last_assistant_reply(messages)
+        if reply is None:
+            return
+        content, status = reply
+        # A failed or cancelled turn is never spoken; only a completed reply is.
+        if status not in {"", "complete"} or not content.strip():
+            return
+        self._voice.stop()  # one reply at a time; interrupt any previous speech
+        self._start("speak", lambda: self._voice.speak(content))
+
+    @classmethod
+    def _last_assistant_reply(cls, messages) -> tuple[str, str] | None:
+        items = messages if isinstance(messages, (list, tuple)) else ()
+        for message in reversed(items):
+            if cls._field(message, "role") != "assistant":
+                continue
+            return cls._field(message, "content"), cls._field(message, "status")
+        return None
+
     def _create_task_from_message(self) -> None:
         text = self._last_user_text
         if not text:
@@ -370,6 +450,15 @@ class ResidentAIChatPage(QWidget):
 
     def conversation_picker(self) -> QComboBox:
         return self._conversation_picker
+
+    def speak_toggle(self) -> QCheckBox:
+        return self._speak_toggle
+
+    def stop_speaking_button(self) -> QPushButton:
+        return self._stop_speaking
+
+    def voice_status_text(self) -> str:
+        return self._voice_status.text()
 
     def transcript_text(self) -> str:
         return self._log.toPlainText()

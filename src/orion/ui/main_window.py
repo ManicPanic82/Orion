@@ -62,6 +62,7 @@ from orion.ui.viewmodels.agent_activity_vm import AgentActivityViewModel
 from orion.ui.viewmodels.command_centre_vm import CommandCentreViewModel
 from orion.ui.viewmodels.console_vm import ConsoleViewModel
 from orion.ui.viewmodels.resident_ai_vm import ResidentAIViewModel
+from orion.ui.viewmodels.resident_ai_voice_vm import ResidentAIVoiceViewModel
 from orion.ui.widgets.mock_badge import MockBadge
 from orion.ui.widgets.nav_item import NavItem
 
@@ -262,7 +263,9 @@ class MainWindow(QMainWindow):
             elif nav_destination.id == "resident_ai":
                 page = (
                     ResidentAIChatPage(
-                        ResidentAIViewModel(self._provider, self._console), self._stack
+                        ResidentAIViewModel(self._provider, self._console),
+                        self._stack,
+                        voice=ResidentAIVoiceViewModel.from_provider(self._provider),
                     )
                     if remote_mode or services is not None
                     else UnavailablePage(
