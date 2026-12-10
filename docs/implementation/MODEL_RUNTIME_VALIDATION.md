@@ -79,3 +79,23 @@ What this proves:
   `docs/implementation/GTX980_MAXWELL_VALIDATION.md` (ggml CUDA works,
   CTranslate2 CUDA does not, Ollama cannot target the card). See also
   `docs/operations/HARDWARE_CHECKLIST.md`.
+
+## Model switching (2026-12-10)
+
+Switching the resident model through the Model Manager exposed two real bugs:
+
+1. `OpenAICompatibleLocalModelHost.stream_chat` capped every request at
+   `min(timeout_s, 120)` seconds. Ollama cold-loads a model into VRAM before
+   the first token, so loading `qwen2.5-coder:7b` or `deepseek-r1:8b` failed
+   with `ModelLoadError: health-check inference failed ... TimeoutError` after
+   ~120 s, while `qwen3-vl:4b` succeeded at 108 s. The cap is removed and the
+   default request timeout is 600 s (bounded; it is an idle-socket timeout,
+   not a total deadline).
+2. The Model Manager page ran load/unload synchronously on the GUI thread,
+   freezing the window for the whole cold load. Those operations (and server
+   start/stop) now run on a worker with a busy state.
+
+HTTP errors now surface the server's own message (for example Ollama's
+`timed out waiting for llama-server to start`) instead of only a status code.
+Note that Ollama can still fail a load on its own - that is reported, not
+hidden. Small models (3B, 4B once warm) switch in seconds.

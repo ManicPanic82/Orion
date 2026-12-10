@@ -25,19 +25,19 @@ from orion.ui.widgets.status_pill import StatusPill
 __all__ = ["ModelManagerPage"]
 
 
-class _ServerSignals(QObject):
+class _Signals(QObject):
     completed = Signal(str, object)
     failed = Signal(str, str)
 
 
-class _ServerWorker(QRunnable):
-    """Run a blocking server start/stop off the UI thread."""
+class _Worker(QRunnable):
+    """Run a blocking model/server operation off the UI thread."""
 
     def __init__(self, operation: str, call: Callable[[], object]) -> None:
         super().__init__()
         self.operation = operation
         self.call = call
-        self.signals = _ServerSignals()
+        self.signals = _Signals()
 
     def run(self) -> None:
         try:
@@ -59,10 +59,11 @@ class ModelManagerPage(QWidget):
         self.setObjectName("ModelManagerPage")
         self._vm = ModelManagerViewModel(model_manager or ModelManager())
         self._llama_server = llama_server
-        self._server_pool = QThreadPool(self)
-        self._server_pool.setMaxThreadCount(1)
-        # At most one server operation runs at a time; keep its wrapper alive.
-        self._server_worker: _ServerWorker | None = None
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        # At most one blocking operation (load, unload, server start/stop) at a
+        # time; its wrapper is kept alive until the signal completes.
+        self._worker: _Worker | None = None
         self._server_pill: StatusPill | None = None
         self._server_detail: QLabel | None = None
         self._server_start: QPushButton | None = None
@@ -178,20 +179,43 @@ class ModelManagerPage(QWidget):
         if not profile_id:
             self._last_error_label.setText("Select a profile first.")
             return
-        try:
-            self._vm.load_profile(profile_id)
-            self._last_error_label.setText("")
-        except Exception as exc:  # pragma: no cover - UI error path
-            self._last_error_label.setText(str(exc))
-        self.refresh()
+        # Model cold-loads can take minutes; never on the GUI thread.
+        self._run(
+            "load",
+            lambda: self._vm.load_profile(profile_id),
+            message="Loading model (a cold start can take minutes)…",
+        )
 
     def _unload(self) -> None:
-        try:
-            self._vm.unload()
-            self._last_error_label.setText("")
-        except Exception as exc:  # pragma: no cover - UI error path
-            self._last_error_label.setText(str(exc))
+        self._run("unload", self._vm.unload, message="Unloading model…")
+
+    def _run(self, operation: str, call: Callable[[], object], *, message: str = "") -> None:
+        if self._worker is not None:
+            return
+        worker = _Worker(operation, call)
+        worker.signals.completed.connect(self._operation_done)
+        worker.signals.failed.connect(self._operation_failed)
+        self._worker = worker
+        self._last_error_label.setText(message or f"{operation} in progress…")
+        self._sync_controls()
+        self._pool.start(worker)
+
+    def _operation_done(self, _operation: str, _result: object) -> None:
+        self._worker = None
+        self._last_error_label.setText("")
         self.refresh()
+
+    def _operation_failed(self, _operation: str, message: str) -> None:
+        self._worker = None
+        self._last_error_label.setText(message)
+        self.refresh()
+
+    def _sync_controls(self) -> None:
+        busy = self._worker is not None
+        self._load_button.setEnabled(not busy)
+        self._unload_button.setEnabled(not busy)
+        if self._llama_server is not None:
+            self._refresh_server()
 
     # -- managed llama.cpp server ------------------------------------------
 
@@ -217,7 +241,7 @@ class ModelManagerPage(QWidget):
         if status.get("last_error"):
             parts.append(str(status["last_error"]))
         self._server_detail.setText(" · ".join(parts))
-        busy = self._server_worker is not None
+        busy = self._worker is not None
         if self._server_start is not None:
             self._server_start.setEnabled(not busy and not status.get("owned"))
         if self._server_stop is not None:
@@ -227,33 +251,8 @@ class ModelManagerPage(QWidget):
 
     def _start_server(self) -> None:
         if self._llama_server is not None:
-            self._run_server_operation("start", self._llama_server.start)
+            self._run("start server", self._llama_server.start, message="Starting model server…")
 
     def _stop_server(self) -> None:
         if self._llama_server is not None:
-            self._run_server_operation("stop", self._llama_server.stop)
-
-    def _run_server_operation(self, operation: str, call: Callable[[], object]) -> None:
-        if self._server_worker is not None:
-            return
-        worker = _ServerWorker(operation, call)
-        worker.signals.completed.connect(self._server_operation_done)
-        worker.signals.failed.connect(self._server_operation_failed)
-        self._server_worker = worker
-        if self._server_detail is not None:
-            self._server_detail.setText(f"{operation.capitalize()} in progress…")
-        if self._server_start is not None:
-            self._server_start.setEnabled(False)
-        if self._server_stop is not None:
-            self._server_stop.setEnabled(False)
-        self._server_pool.start(worker)
-
-    def _server_operation_done(self, _operation: str, _result: object) -> None:
-        self._server_worker = None
-        self._last_error_label.setText("")
-        self.refresh()
-
-    def _server_operation_failed(self, _operation: str, message: str) -> None:
-        self._server_worker = None
-        self._last_error_label.setText(message)
-        self.refresh()
+            self._run("stop server", self._llama_server.stop, message="Stopping model server…")

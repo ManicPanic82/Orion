@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QListWidget, QPushButton
 
 from orion.models.manager import ModelManager
+from orion.models.profile import BaseModelRef, ModelProfile
 from orion.ui.pages.model_manager import ModelManagerPage
 
 
@@ -63,3 +66,30 @@ def test_page_without_a_runtime_has_no_server_controls(qtbot) -> None:
 
     assert page.findChild(QPushButton, "ModelServerStart") is None
     assert page.findChild(QPushButton, "ModelServerStop") is None
+
+
+def test_page_loads_a_profile_on_a_worker_without_blocking(qtbot) -> None:
+    manager = ModelManager()
+    profile = ModelProfile(
+        profile_id="switch-me", base_model=BaseModelRef(identity="model", backend="mock")
+    )
+    manager.register(profile)
+    gate = threading.Event()
+    calls: list[str] = []
+
+    def blocking_load(loaded) -> object:
+        calls.append(loaded.profile_id_or_name)
+        gate.wait(5)
+        return loaded
+
+    manager.load_profile = blocking_load  # type: ignore[method-assign]
+    page = ModelManagerPage(manager)
+    qtbot.addWidget(page)
+    page.findChild(QListWidget).setCurrentRow(0)
+
+    qtbot.mouseClick(page._load_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: calls == ["switch-me"])
+    # The worker is still blocked in the fake load: the GUI thread was free.
+    assert page._worker is not None
+    gate.set()
+    qtbot.waitUntil(lambda: page._worker is None)

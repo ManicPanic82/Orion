@@ -6,6 +6,7 @@ HTTP endpoint and never downloads or loads model weights itself.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -19,6 +20,11 @@ from orion.models.errors import ModelLoadError, UnsupportedBackendError
 from orion.models.host import BaseHostAdapter, RuntimeDescription
 from orion.models.profile import AdapterRequirement, ModelProfile
 from orion.models.state import ModelLoadState
+
+# A local model may need minutes to cold-load into VRAM before the first
+# token. The socket timeout bounds silence between bytes, not total runtime,
+# so a generous default does not let an actively streaming request hang.
+_DEFAULT_REQUEST_TIMEOUT_S = 600.0
 
 _DEFAULT_ENDPOINTS = {
     "ollama": "http://127.0.0.1:11434/v1",
@@ -42,7 +48,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
         *,
         endpoint: str | None = None,
         api_key_env: str = "",
-        timeout_s: float = 180.0,
+        timeout_s: float = _DEFAULT_REQUEST_TIMEOUT_S,
     ) -> None:
         super().__init__()
         if backend not in _DEFAULT_ENDPOINTS:
@@ -156,7 +162,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                 "max_tokens": max_tokens or profile.generation_limit,
             }
             request = self._request("POST", f"{self.endpoint}/chat/completions", payload)
-            with urlopen(request, timeout=min(self._timeout_s, 120.0)) as response:
+            with urlopen(request, timeout=self._timeout_s) as response:
                 while not event.is_set():
                     try:
                         line = response.readline()
@@ -188,7 +194,17 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                         on_delta(content)
             if event.is_set():
                 return
-        except (HTTPError, URLError, OSError, ValueError) as exc:
+        except HTTPError as exc:
+            # Surface the server's own message (for example Ollama's
+            # "timed out waiting for llama-server to start"), not just a code.
+            body = ""
+            with contextlib.suppress(Exception):
+                body = exc.read().decode("utf-8", "replace").strip()[:300]
+            detail = f"HTTP {exc.code}" + (f": {body}" if body else "")
+            self._last_error = detail
+            self._description.details["connection"] = "error"
+            raise LocalEndpointError(f"local model request failed: {detail}") from exc
+        except (URLError, OSError, ValueError) as exc:
             self._last_error = f"{type(exc).__name__}: {exc}"
             self._description.details["connection"] = "error"
             raise LocalEndpointError(
