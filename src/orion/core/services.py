@@ -251,6 +251,7 @@ def build_default_services(
                     else app_data_dir() / "logs" / "llama-server.log"
                 ),
                 alias=descriptor.model,
+                auto_restart=provider_config.llama_cpp.auto_restart,
             )
             llama_config.validate()
             llama_server = LlamaServerRuntime(llama_config)

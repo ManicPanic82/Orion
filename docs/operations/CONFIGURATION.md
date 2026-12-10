@@ -211,7 +211,8 @@ starts the server when Core starts and stops it when Core stops. Add a
     "context": 8192,
     "startup_timeout_s": 300,
     "extra_args": [],
-    "log_path": ""
+    "log_path": "",
+    "auto_restart": true
   }
 }
 ```
@@ -225,6 +226,14 @@ starts the server when Core starts and stops it when Core stops. Add a
   is the server context size. `extra_args` are passed verbatim after validation.
 - `log_path` defaults to `<app data>\\logs\\llama-server.log`; it is truncated on
   each start and its tail is reported if startup fails.
+- `auto_restart` (default `true`): if the owned process exits, Core restarts it
+  with exponential backoff (2 s doubling to 60 s), at most 5 consecutive
+  attempts. A run that stays healthy for 10 minutes resets the counter, and a
+  manual Start resets it too. Adopted external servers are never restarted or
+  killed. Failed restarts are reported in the `model_server` health check and
+  the runtime status.
+- The Model Manager page (embedded Core) shows the server state and offers
+  Start/Stop; the operations run off the UI thread.
 - The configured `model` id is passed as `--alias`, so `/v1/models` advertises
   the id Orion verifies.
 - If a healthy server already answers on that port, Orion adopts it instead of

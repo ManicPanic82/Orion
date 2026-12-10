@@ -224,6 +224,7 @@ class LlamaServerProviderConfig:
     startup_timeout_s: float = 300.0
     extra_args: tuple[str, ...] = ()
     log_path: str = ""
+    auto_restart: bool = True
 
     def is_configured(self) -> bool:
         return bool(self.executable or self.model_path)
@@ -263,6 +264,8 @@ class LlamaServerProviderConfig:
         _validate_text(self.log_path, f"{prefix}.log_path", problems)
         if self.log_path:
             _validate_absolute_path(self.log_path, f"{prefix}.log_path", problems)
+        if not isinstance(self.auto_restart, bool):
+            problems.append(f"{prefix}.auto_restart: expected true or false")
         if not isinstance(self.extra_args, (list, tuple)) or isinstance(
             self.extra_args, (str, bytes)
         ):
@@ -285,6 +288,7 @@ class LlamaServerProviderConfig:
             "startup_timeout_s": float(self.startup_timeout_s),
             "extra_args": list(self.extra_args),
             "log_path": self.log_path,
+            "auto_restart": bool(self.auto_restart),
         }
 
     @classmethod
@@ -301,6 +305,7 @@ class LlamaServerProviderConfig:
             "startup_timeout_s",
             "extra_args",
             "log_path",
+            "auto_restart",
         )
         _reject_unknown_keys(section, keys, prefix, problems)
         port = section.get("port", 8080)
@@ -328,6 +333,7 @@ class LlamaServerProviderConfig:
             startup_timeout_s=float(timeout),
             extra_args=tuple(str(item) for item in extra_args),
             log_path=_text(section, "log_path", "", f"{prefix}.log_path", problems),
+            auto_restart=bool(section.get("auto_restart", True)),
         )
 
 

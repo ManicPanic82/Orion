@@ -280,7 +280,11 @@ class MainWindow(QMainWindow):
                 )
             elif nav_destination.id == "model_manager":
                 page = (
-                    ModelManagerPage(services.model_manager, self._stack)
+                    ModelManagerPage(
+                        services.model_manager,
+                        self._stack,
+                        llama_server=getattr(services, "llama_server", None),
+                    )
                     if services is not None
                     else _unavailable_or(nav_destination.id)
                 )

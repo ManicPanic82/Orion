@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from orion.models.llama_server import LlamaServerRuntime
 from orion.models.manager import ModelManager
 from orion.state.models import StatusKind
 from orion.ui.viewmodels.model_manager_vm import ModelManagerViewModel
@@ -22,13 +25,48 @@ from orion.ui.widgets.status_pill import StatusPill
 __all__ = ["ModelManagerPage"]
 
 
+class _ServerSignals(QObject):
+    completed = Signal(str, object)
+    failed = Signal(str, str)
+
+
+class _ServerWorker(QRunnable):
+    """Run a blocking server start/stop off the UI thread."""
+
+    def __init__(self, operation: str, call: Callable[[], object]) -> None:
+        super().__init__()
+        self.operation = operation
+        self.call = call
+        self.signals = _ServerSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.completed.emit(self.operation, self.call())
+        except Exception as error:
+            self.signals.failed.emit(self.operation, f"{type(error).__name__}: {error}")
+
+
 class ModelManagerPage(QWidget):
     """Shows the Model Manager's runtime status and registered profiles."""
 
-    def __init__(self, model_manager: ModelManager | None, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        model_manager: ModelManager | None,
+        parent: QWidget | None = None,
+        llama_server: LlamaServerRuntime | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("ModelManagerPage")
         self._vm = ModelManagerViewModel(model_manager or ModelManager())
+        self._llama_server = llama_server
+        self._server_pool = QThreadPool(self)
+        self._server_pool.setMaxThreadCount(1)
+        # At most one server operation runs at a time; keep its wrapper alive.
+        self._server_worker: _ServerWorker | None = None
+        self._server_pill: StatusPill | None = None
+        self._server_detail: QLabel | None = None
+        self._server_start: QPushButton | None = None
+        self._server_stop: QPushButton | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
@@ -49,6 +87,29 @@ class ModelManagerPage(QWidget):
         status_row.addWidget(self._active_profile_label, 1)
         status_card.add_layout(status_row)
         outer.addWidget(status_card)
+
+        if llama_server is not None:
+            server_card = Card(
+                "Model server", "llama.cpp server process managed by Orion Core.", self
+            )
+            server_row = QHBoxLayout()
+            server_row.setSpacing(8)
+            self._server_pill = StatusPill("STOPPED", "unavailable", server_card)
+            server_row.addWidget(self._server_pill)
+            self._server_detail = QLabel("", server_card)
+            self._server_detail.setProperty("role", "muted")
+            self._server_detail.setWordWrap(True)
+            server_row.addWidget(self._server_detail, 1)
+            self._server_start = QPushButton("Start server", server_card)
+            self._server_start.setObjectName("ModelServerStart")
+            self._server_start.clicked.connect(self._start_server)
+            server_row.addWidget(self._server_start)
+            self._server_stop = QPushButton("Stop server", server_card)
+            self._server_stop.setObjectName("ModelServerStop")
+            self._server_stop.clicked.connect(self._stop_server)
+            server_row.addWidget(self._server_stop)
+            server_card.add_layout(server_row)
+            outer.addWidget(server_card)
 
         profiles_card = Card(
             "Registered profiles", "Model profiles and their base/adapter configuration.", self
@@ -89,6 +150,7 @@ class ModelManagerPage(QWidget):
             else "No active profile"
         )
         self._last_error_label.setText(status.last_error or "")
+        self._refresh_server()
         self._list.clear()
         for profile in self._vm.profiles():
             base = profile.base_model.identity or "<unnamed base model>"
@@ -129,4 +191,69 @@ class ModelManagerPage(QWidget):
             self._last_error_label.setText("")
         except Exception as exc:  # pragma: no cover - UI error path
             self._last_error_label.setText(str(exc))
+        self.refresh()
+
+    # -- managed llama.cpp server ------------------------------------------
+
+    def _refresh_server(self) -> None:
+        if self._llama_server is None or self._server_pill is None:
+            return
+        status = self._llama_server.status()
+        state = str(status.get("state", "unknown"))
+        healthy = state in {"running", "external"}
+        self._server_pill.set_status_kind(
+            StatusKind.OPERATIONAL if healthy else StatusKind.DEGRADED
+        )
+        self._server_pill.setText(state.upper())
+        parts = [f"Endpoint: {status.get('endpoint')}"]
+        if status.get("pid"):
+            parts.append(f"pid {status['pid']}")
+        if status.get("adopted"):
+            parts.append("adopted external server")
+        if status.get("restarts"):
+            parts.append(f"restarts {status['restarts']}")
+        if status.get("auto_restart"):
+            parts.append("auto-restart on")
+        if status.get("last_error"):
+            parts.append(str(status["last_error"]))
+        self._server_detail.setText(" · ".join(parts))
+        busy = self._server_worker is not None
+        if self._server_start is not None:
+            self._server_start.setEnabled(not busy and not status.get("owned"))
+        if self._server_stop is not None:
+            self._server_stop.setEnabled(
+                not busy and bool(status.get("owned") or status.get("adopted"))
+            )
+
+    def _start_server(self) -> None:
+        if self._llama_server is not None:
+            self._run_server_operation("start", self._llama_server.start)
+
+    def _stop_server(self) -> None:
+        if self._llama_server is not None:
+            self._run_server_operation("stop", self._llama_server.stop)
+
+    def _run_server_operation(self, operation: str, call: Callable[[], object]) -> None:
+        if self._server_worker is not None:
+            return
+        worker = _ServerWorker(operation, call)
+        worker.signals.completed.connect(self._server_operation_done)
+        worker.signals.failed.connect(self._server_operation_failed)
+        self._server_worker = worker
+        if self._server_detail is not None:
+            self._server_detail.setText(f"{operation.capitalize()} in progress…")
+        if self._server_start is not None:
+            self._server_start.setEnabled(False)
+        if self._server_stop is not None:
+            self._server_stop.setEnabled(False)
+        self._server_pool.start(worker)
+
+    def _server_operation_done(self, _operation: str, _result: object) -> None:
+        self._server_worker = None
+        self._last_error_label.setText("")
+        self.refresh()
+
+    def _server_operation_failed(self, _operation: str, message: str) -> None:
+        self._server_worker = None
+        self._last_error_label.setText(message)
         self.refresh()

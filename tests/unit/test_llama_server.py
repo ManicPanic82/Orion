@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ def _config(tmp_path: Path, **overrides) -> LlamaServerConfig:
         "startup_timeout_s": 5.0,
         "log_path": tmp_path / "server.log",
         "alias": "qwen-test",
+        "auto_restart": False,
     }
     values.update(overrides)
     return LlamaServerConfig(**values)
@@ -224,3 +226,101 @@ def test_argv_never_contains_a_shell() -> None:
     assert isinstance(argv, list)
     assert all(isinstance(part, str) for part in argv)
     assert not any(part in {"cmd", "cmd.exe", "powershell", "powershell.exe"} for part in argv)
+
+
+def _short_supervision(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("orion.models.llama_server._SUPERVISOR_INTERVAL_S", 0.01)
+    monkeypatch.setattr("orion.models.llama_server._RESTART_BACKOFF_S", 0.01)
+    monkeypatch.setattr("orion.models.llama_server._RESTART_BACKOFF_MAX_S", 0.01)
+
+
+def _wait_for(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_supervisor_restarts_an_exited_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_supervision(monkeypatch)
+    crashed = _FakeProcess()
+    replacement = _FakeProcess()
+    processes = iter([crashed, replacement])
+    spawned: list[_FakeProcess] = []
+
+    def spawn(_config: LlamaServerConfig, _log) -> _FakeProcess:  # noqa: ANN001 - test stub
+        process = next(processes)
+        spawned.append(process)
+        return process
+
+    probes = {"count": 0}
+
+    def probe(_url: str) -> bool:
+        probes["count"] += 1
+        return probes["count"] > 1  # first call is the adopt check
+
+    runtime = LlamaServerRuntime(_config(tmp_path, auto_restart=True), probe=probe, spawn=spawn)
+    try:
+        runtime.start()
+        crashed.exit_code = 1  # simulate a crash after a successful start
+        assert _wait_for(lambda: runtime.status()["restarts"] >= 1)
+        assert _wait_for(lambda: runtime.status()["state"] == "running")
+        status = runtime.status()
+        assert status["restarts"] == 1
+        assert status["last_error"] is None
+        assert len(spawned) == 2
+        assert replacement.terminated == 0
+    finally:
+        runtime.stop()
+    assert replacement.terminated == 1
+
+
+def test_supervisor_stops_at_the_restart_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _short_supervision(monkeypatch)
+    monkeypatch.setattr("orion.models.llama_server._MAX_RESTARTS", 0)
+    process = _FakeProcess()
+    probes = {"count": 0}
+
+    def probe(_url: str) -> bool:
+        probes["count"] += 1
+        return probes["count"] > 1
+
+    runtime = LlamaServerRuntime(
+        _config(tmp_path, auto_restart=True),
+        probe=probe,
+        spawn=lambda _config, _log: process,
+    )
+    try:
+        runtime.start()
+        process.exit_code = 1
+        assert _wait_for(lambda: runtime.status()["state"] == "failed")
+        status = runtime.status()
+        assert "restart limit reached" in str(status["last_error"])
+    finally:
+        runtime.stop()
+
+
+def test_no_restart_without_auto_restart(tmp_path: Path) -> None:
+    process = _FakeProcess()
+    probes = {"count": 0}
+
+    def probe(_url: str) -> bool:
+        probes["count"] += 1
+        return probes["count"] > 1
+
+    runtime = LlamaServerRuntime(
+        _config(tmp_path, auto_restart=False),
+        probe=probe,
+        spawn=lambda _config, _log: process,
+    )
+    runtime.start()
+    process.exit_code = 1
+    time.sleep(0.1)
+    assert runtime.status()["restarts"] == 0
+    runtime.stop()
