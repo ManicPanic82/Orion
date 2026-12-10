@@ -8,7 +8,7 @@ is deliberately not a runtime registry:
   callables, transports or adapters are stored or inferred from it.**
 * Real providers are injected programmatically via
   :func:`orion.core.services.build_default_services`, except the built-in
-  Ollama/LM Studio local model adapters. Selecting ``EXTERNAL``
+  Ollama/LM Studio/llama.cpp local model adapters. Selecting ``EXTERNAL``
   without the corresponding injection does **not** create a substitute or a
   silent fallback: composition raises a typed
   :class:`ProviderConfigurationError`, and individual adapters raise explicit
@@ -45,6 +45,7 @@ from orion.config.paths import app_data_dir
 __all__ = [
     "SCHEMA_VERSION",
     "AutomationProviderConfig",
+    "LlamaServerProviderConfig",
     "ProviderConfiguration",
     "ProviderConfigurationError",
     "ProviderConfigStoreError",
@@ -54,10 +55,12 @@ __all__ = [
     "ProviderMode",
 ]
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _MAX_TEXT_LENGTH = 512
 _MAX_ENTRIES = 256
+_MAX_LLAMA_CONTEXT = 1_048_576
+_MAX_LLAMA_ARGS = 64
 
 _DESCRIPTOR_KEYS = ("label", "backend", "path", "endpoint", "model", "api_key_env")
 _PROVIDER_KEYS = ("model_host", "voice_stt", "voice_tts", "delegation", "gaming")
@@ -67,6 +70,7 @@ _TOP_LEVEL_KEYS = (
     *_PROVIDER_KEYS,
     "automation",
     "filesystem",
+    "llama_cpp",
 )
 
 
@@ -202,6 +206,132 @@ class AutomationProviderConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class LlamaServerProviderConfig:
+    """Explicit, non-secret configuration for a llama.cpp server Orion manages.
+
+    When this section is configured with ``model_host.backend = "llama_cpp"``,
+    Core starts the executable on startup and stops it on shutdown. The
+    executable and model must be absolute existing files; the process is
+    launched with an argument list (never a shell) and is not model
+    controllable.
+    """
+
+    executable: str = ""
+    model_path: str = ""
+    port: int = 8080
+    device: str = ""
+    context: int = 8192
+    startup_timeout_s: float = 300.0
+    extra_args: tuple[str, ...] = ()
+    log_path: str = ""
+
+    def is_configured(self) -> bool:
+        return bool(self.executable or self.model_path)
+
+    def validate(self, prefix: str, problems: list[str]) -> None:
+        if bool(self.executable) != bool(self.model_path):
+            problems.append(f"{prefix}: executable and model_path must be set together")
+        if self.executable:
+            path = _validate_absolute_path(self.executable, f"{prefix}.executable", problems)
+            if path is not None and not path.is_file():
+                problems.append(f"{prefix}.executable: file does not exist: {self.executable!r}")
+        if self.model_path:
+            path = _validate_absolute_path(self.model_path, f"{prefix}.model_path", problems)
+            if path is not None and not path.is_file():
+                problems.append(f"{prefix}.model_path: file does not exist: {self.model_path!r}")
+        if (
+            isinstance(self.port, bool)
+            or not isinstance(self.port, int)
+            or not 1 <= self.port <= 65535
+        ):
+            problems.append(f"{prefix}.port: expected an integer between 1 and 65535")
+        if (
+            isinstance(self.context, bool)
+            or not isinstance(self.context, int)
+            or not (0 <= self.context <= _MAX_LLAMA_CONTEXT)
+        ):
+            problems.append(
+                f"{prefix}.context: expected an integer between 0 and {_MAX_LLAMA_CONTEXT}"
+            )
+        if (
+            isinstance(self.startup_timeout_s, bool)
+            or not isinstance(self.startup_timeout_s, (int, float))
+            or not 1 <= float(self.startup_timeout_s) <= 3600
+        ):
+            problems.append(f"{prefix}.startup_timeout_s: expected a number between 1 and 3600")
+        _validate_text(self.device, f"{prefix}.device", problems)
+        _validate_text(self.log_path, f"{prefix}.log_path", problems)
+        if self.log_path:
+            _validate_absolute_path(self.log_path, f"{prefix}.log_path", problems)
+        if not isinstance(self.extra_args, (list, tuple)) or isinstance(
+            self.extra_args, (str, bytes)
+        ):
+            problems.append(f"{prefix}.extra_args: expected a list of argument strings")
+            return
+        if len(self.extra_args) > _MAX_LLAMA_ARGS:
+            problems.append(f"{prefix}.extra_args: too many entries (max {_MAX_LLAMA_ARGS})")
+        for index, value in enumerate(self.extra_args):
+            _validate_text(value, f"{prefix}.extra_args[{index}]", problems)
+            if isinstance(value, str) and not value.strip():
+                problems.append(f"{prefix}.extra_args[{index}]: empty argument")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "executable": self.executable,
+            "model_path": self.model_path,
+            "port": int(self.port),
+            "device": self.device,
+            "context": int(self.context),
+            "startup_timeout_s": float(self.startup_timeout_s),
+            "extra_args": list(self.extra_args),
+            "log_path": self.log_path,
+        }
+
+    @classmethod
+    def from_dict(
+        cls, raw: Mapping[str, Any], prefix: str, problems: list[str]
+    ) -> LlamaServerProviderConfig:
+        section = _section(raw, prefix, problems)
+        keys = (
+            "executable",
+            "model_path",
+            "port",
+            "device",
+            "context",
+            "startup_timeout_s",
+            "extra_args",
+            "log_path",
+        )
+        _reject_unknown_keys(section, keys, prefix, problems)
+        port = section.get("port", 8080)
+        if isinstance(port, bool) or not isinstance(port, int):
+            problems.append(f"{prefix}.port: expected an integer, got {type(port).__name__}")
+            port = 8080
+        context = section.get("context", 8192)
+        if isinstance(context, bool) or not isinstance(context, int):
+            problems.append(f"{prefix}.context: expected an integer, got {type(context).__name__}")
+            context = 8192
+        timeout = section.get("startup_timeout_s", 300.0)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            problems.append(f"{prefix}.startup_timeout_s: expected a number")
+            timeout = 300.0
+        extra_args = section.get("extra_args", [])
+        if not isinstance(extra_args, (list, tuple)) or isinstance(extra_args, (str, bytes)):
+            problems.append(f"{prefix}.extra_args: expected a list of argument strings")
+            extra_args = []
+        return cls(
+            executable=_text(section, "executable", "", f"{prefix}.executable", problems),
+            model_path=_text(section, "model_path", "", f"{prefix}.model_path", problems),
+            port=port,
+            device=_text(section, "device", "", f"{prefix}.device", problems),
+            context=context,
+            startup_timeout_s=float(timeout),
+            extra_args=tuple(str(item) for item in extra_args),
+            log_path=_text(section, "log_path", "", f"{prefix}.log_path", problems),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FilesystemProviderConfig:
     """Explicit additional roots for read-only workspace capabilities.
 
@@ -246,6 +376,7 @@ class ProviderConfiguration:
     gaming: ProviderDescriptor = field(default_factory=ProviderDescriptor)
     automation: AutomationProviderConfig = field(default_factory=AutomationProviderConfig)
     filesystem: FilesystemProviderConfig = field(default_factory=FilesystemProviderConfig)
+    llama_cpp: LlamaServerProviderConfig = field(default_factory=LlamaServerProviderConfig)
 
     def validate(self) -> list[str]:
         """Return every invariant violation; an empty list means valid."""
@@ -275,6 +406,10 @@ class ProviderConfiguration:
             problems.append("filesystem: expected a filesystem provider configuration")
         else:
             self.filesystem.validate("filesystem", problems)
+        if not isinstance(self.llama_cpp, LlamaServerProviderConfig):
+            problems.append("llama_cpp: expected a llama.cpp server configuration")
+        else:
+            self.llama_cpp.validate("llama_cpp", problems)
         return problems
 
     def to_dict(self) -> dict[str, Any]:
@@ -285,6 +420,7 @@ class ProviderConfiguration:
             **{key: getattr(self, key).to_dict() for key in _PROVIDER_KEYS},
             "automation": self.automation.to_dict(),
             "filesystem": self.filesystem.to_dict(),
+            "llama_cpp": self.llama_cpp.to_dict(),
         }
 
     @classmethod
@@ -325,6 +461,7 @@ class ProviderConfiguration:
             **{key: ProviderDescriptor.from_dict(raw, key, problems) for key in _PROVIDER_KEYS},
             automation=AutomationProviderConfig.from_dict(raw, "automation", problems),
             filesystem=FilesystemProviderConfig.from_dict(raw, "filesystem", problems),
+            llama_cpp=LlamaServerProviderConfig.from_dict(raw, "llama_cpp", problems),
         )
         problems.extend(config.validate())
         if problems:

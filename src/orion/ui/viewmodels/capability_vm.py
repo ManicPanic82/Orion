@@ -55,6 +55,12 @@ class CapabilityMatrixViewModel:
         else:
             model_status = "UNAVAILABLE"
             model_detail = "Standby host; no model profile configured."
+        server = getattr(s, "llama_server", None)
+        if server is not None:
+            server_status = server.status()
+            model_detail += (
+                f" Managed llama-server {server_status['state']} at {server_status['endpoint']}."
+            )
         rows.append(CapabilityRow("Model runtime", model_status, model_detail))
 
         planner = getattr(getattr(s, "agent", None), "planner", None)

@@ -72,6 +72,7 @@ def test_default_is_mock_and_default_deny() -> None:
         "gaming",
         "automation",
         "filesystem",
+        "llama_cpp",
     }
     assert raw["provider_mode"] == "mock"
     assert raw["automation"] == {"approved_roots": [], "allowed_executables": []}

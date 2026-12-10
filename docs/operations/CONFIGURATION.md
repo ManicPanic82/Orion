@@ -164,7 +164,7 @@ Edit `%APPDATA%\Orion\providers.json` (or the path returned by Orion's
 
 ```json
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "provider_mode": "external",
   "model_host": {
     "label": "Ollama",
@@ -186,6 +186,53 @@ The endpoint must be loopback HTTP. Orion checks `/v1/models` and verifies the
 selected ID when Core starts. Restart Orion after changing the file. An
 unreachable endpoint or missing model leaves Core available and Resident AI
 shows the connection error.
+
+## Orion-managed llama.cpp server
+
+Instead of starting `llama-server` yourself, Core can own its lifecycle: it
+starts the server when Core starts and stops it when Core stops. Add a
+`llama_cpp` section next to the `llama_cpp` model host:
+
+```json
+{
+  "schema_version": 4,
+  "provider_mode": "external",
+  "model_host": {
+    "label": "llama.cpp",
+    "backend": "llama_cpp",
+    "endpoint": "",
+    "model": "qwen2.5-coder-3b"
+  },
+  "llama_cpp": {
+    "executable": "F:\\WORK_IN_PROGRESS\\llama.cpp-dual-gpu\\build-dual\\bin\\llama-server.exe",
+    "model_path": "E:\\models\\qwen2.5-coder-3b.gguf",
+    "port": 8094,
+    "device": "CUDA1",
+    "context": 8192,
+    "startup_timeout_s": 300,
+    "extra_args": [],
+    "log_path": ""
+  }
+}
+```
+
+- `executable` and `model_path` are required together and must be absolute
+  existing files. The process is launched with an argument list, never a shell,
+  and is not controllable by model output.
+- `endpoint` may be left empty: Orion derives it as
+  `http://127.0.0.1:<port>/v1`. If both are set they must match exactly.
+- `device` is passed to llama.cpp (`CUDA1` selects the GTX 980 here); `context`
+  is the server context size. `extra_args` are passed verbatim after validation.
+- `log_path` defaults to `<app data>\\logs\\llama-server.log`; it is truncated on
+  each start and its tail is reported if startup fails.
+- The configured `model` id is passed as `--alias`, so `/v1/models` advertises
+  the id Orion verifies.
+- If a healthy server already answers on that port, Orion adopts it instead of
+  starting a second process, and never kills an adopted server.
+- The executable's dependent DLLs (for example the CUDA runtime) must be
+  discoverable through `PATH` or live next to the executable.
+- `llama_cpp` requires `model_host.backend` to be `llama_cpp`; any other backend
+  with a `llama_cpp` section is rejected rather than silently ignored.
 
 When `provider_mode` is `external`, Core composes the built-in local host and
 creates a resident `ModelProfile` from this descriptor. The same host instance

@@ -20,6 +20,7 @@ from orion.core.events import EventStream, OrionEvent
 from orion.core.health import HealthCheck, HealthMonitor, HealthSnapshot, HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.services import CoreServices, build_default_services, register_mock_model_profile
+from orion.models.llama_server import LlamaServerRuntime
 from orion.tasks.manager import TaskOperationError
 from orion.tasks.models import Task
 
@@ -206,6 +207,26 @@ class OrionCore:
             name="experience", status=HealthStatus.OK, detail=f"{count} recorded episodes"
         )
 
+    @staticmethod
+    def _model_server_check(runtime: LlamaServerRuntime) -> HealthCheck:
+        """Report the managed llama.cpp server truthfully (probe, not assumption)."""
+        status = runtime.status()
+        healthy = runtime.health()
+        detail = f"{status['state']} at {status['endpoint']}"
+        if status["owned"] and status["pid"]:
+            detail += f" (pid {status['pid']})"
+        if status["adopted"]:
+            detail += " (adopted external server)"
+        if status["last_error"]:
+            detail += f"; last error: {status['last_error']}"
+        elif not healthy:
+            detail += "; endpoint is not answering"
+        return HealthCheck(
+            name="model_server",
+            status=HealthStatus.OK if healthy else HealthStatus.DEGRADED,
+            detail=detail,
+        )
+
     def start(self) -> OrionCoreStatus:
         """Start the Core: STARTING -> READY/DEGRADED/FAILED, then serve API."""
         if self._state is not CoreLifecycleState.STOPPED:
@@ -226,6 +247,15 @@ class OrionCore:
         self._health_monitor.register("tasks", self._tasks_check)
         self._health_monitor.register("permissions", self._permissions_check)
         self._health_monitor.register("experience", self._experience_check)
+        # A configured llama.cpp server is owned by Core: start it before the
+        # resident profile is loaded. A failed start keeps Core/API available
+        # (DEGRADED through the model_server health check), never a fake success.
+        llama_server = getattr(services, "llama_server", None)
+        if llama_server is not None:
+            # The runtime records the typed error in its status; the health
+            # check below reports it without echoing unbounded log text.
+            with suppress(Exception):
+                llama_server.start()
         # Only a mock host may load the placeholder profile. A real host must
         # receive a validated real profile from its own configuration.
         model_startup_error: str | None = None
@@ -242,6 +272,10 @@ class OrionCore:
             services.model_manager.discover_profiles()
 
         self._health_monitor.register("model", services.model_manager.host.health_check)
+        if llama_server is not None:
+            self._health_monitor.register(
+                "model_server", lambda: self._model_server_check(llama_server)
+            )
         scheduler = getattr(services, "scheduler", None)
         if scheduler is not None:
             # The ticker authorises due triggers through the workflow manager;
@@ -310,6 +344,10 @@ class OrionCore:
         if scheduler is not None:
             scheduler.stop()
         self._api.stop()
+        llama_server = getattr(self._services, "llama_server", None)
+        if llama_server is not None:
+            # Only stops a process Core started; an adopted server keeps running.
+            llama_server.stop()
         self._state = CoreLifecycleState.STOPPED
         self._status = OrionCoreStatus(
             state=self._state,

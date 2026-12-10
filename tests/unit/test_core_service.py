@@ -201,3 +201,49 @@ def test_core_publishes_events_into_its_stream() -> None:
     assert len(received) == 1
     assert received[0].type == "task.created"
     assert core.events.sequence == 1
+
+
+def test_core_starts_and_stops_a_managed_llama_server(tmp_path) -> None:
+    services = build_default_services(db_path=tmp_path / "orion.db")
+
+    class _Runtime:
+        def __init__(self) -> None:
+            self.started = 0
+            self.stopped = 0
+
+        def start(self) -> dict[str, object]:
+            self.started += 1
+            return {"state": "running"}
+
+        def stop(self) -> dict[str, object]:
+            self.stopped += 1
+            return {"state": "stopped"}
+
+        def status(self) -> dict[str, object]:
+            return {
+                "state": "running",
+                "pid": 1,
+                "endpoint": "http://127.0.0.1:8093/v1",
+                "owned": True,
+                "adopted": False,
+                "last_error": None,
+            }
+
+        def health(self) -> bool:
+            return True
+
+    runtime = _Runtime()
+    services.llama_server = runtime  # type: ignore[assignment]
+    core = OrionCore(token="token", host="127.0.0.1", port=0, services=services)
+
+    core.start()
+    try:
+        assert runtime.started == 1
+        snapshot = core.health()
+        check = next(item for item in snapshot.checks if item.name == "model_server")
+        assert check.status is HealthStatus.OK
+        assert "8093" in check.detail
+    finally:
+        core.stop()
+
+    assert runtime.stopped == 1

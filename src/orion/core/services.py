@@ -61,6 +61,7 @@ from orion.memory.store import MemoryStore
 from orion.models.host import ModelHost
 from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
 from orion.models.host_standby import StandbyModelHost
+from orion.models.llama_server import LlamaServerConfig, LlamaServerRuntime
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
 from orion.permissions.gateway import PermissionGateway
@@ -173,6 +174,9 @@ class CoreServices:
     voice_manager: VoiceManager | None = None
     delegation_manager: DelegationManager | None = None
     gaming_manager: GamingManager | None = None
+    # Optional llama.cpp server lifecycle owned by Core (started/stopped with
+    # Core). None means no managed server is configured.
+    llama_server: LlamaServerRuntime | None = None
     events: Any = field(default=None)
     conversation_manager: Any = None
     configured_model_profile: ModelProfile | None = None
@@ -210,6 +214,7 @@ def build_default_services(
     if provider_config is not None and not isinstance(provider_config, ProviderConfiguration):
         raise TypeError("provider_config must be an orion.config.providers.ProviderConfiguration")
     configured_model_profile: ModelProfile | None = None
+    llama_server: LlamaServerRuntime | None = None
     if provider_config is not None:
         problems = provider_config.validate()
         if problems:
@@ -217,21 +222,60 @@ def build_default_services(
                 "invalid provider configuration: " + "; ".join(problems)
             )
 
-        # Built-in loopback model adapters (Ollama, LM Studio) are safe to compose from the
-        # non-secret descriptor. Other external providers still require explicit injection
-        # and never fall back to a mock. Ollama/LM Studio hosts are composed directly
-        # from validated descriptors in EXTERNAL mode - they may report failures if their
-        # local endpoint isn't running, but remain labelled as real (not mock).
+        # A configured llama.cpp server is owned by Core: it is started on
+        # startup and stopped on shutdown. It is only meaningful for the
+        # llama.cpp host backend, which the user selected explicitly.
         descriptor = provider_config.model_host
+        managed_endpoint: str | None = None
+        if (
+            provider_config.provider_mode is ProviderMode.EXTERNAL
+            and provider_config.llama_cpp.is_configured()
+        ):
+            if descriptor.backend != "llama_cpp":
+                raise ProviderConfigurationError(
+                    "llama_cpp server is configured but model_host.backend is "
+                    f"{descriptor.backend!r}; set it to 'llama_cpp' or remove the "
+                    "llama_cpp section"
+                )
+            llama_config = LlamaServerConfig(
+                executable=Path(provider_config.llama_cpp.executable),
+                model_path=Path(provider_config.llama_cpp.model_path),
+                port=provider_config.llama_cpp.port,
+                device=provider_config.llama_cpp.device,
+                context=provider_config.llama_cpp.context,
+                extra_args=tuple(provider_config.llama_cpp.extra_args),
+                startup_timeout_s=float(provider_config.llama_cpp.startup_timeout_s),
+                log_path=(
+                    Path(provider_config.llama_cpp.log_path)
+                    if provider_config.llama_cpp.log_path
+                    else app_data_dir() / "logs" / "llama-server.log"
+                ),
+                alias=descriptor.model,
+            )
+            llama_config.validate()
+            llama_server = LlamaServerRuntime(llama_config)
+            managed_endpoint = llama_server.endpoint
+            if descriptor.endpoint and descriptor.endpoint != managed_endpoint:
+                raise ProviderConfigurationError(
+                    "model_host.endpoint does not match the managed llama_cpp server "
+                    f"({managed_endpoint}); set one of them"
+                )
+
+        # Built-in loopback model adapters (Ollama, LM Studio, llama.cpp) are safe to
+        # compose from the non-secret descriptor. Other external providers still require
+        # explicit injection and never fall back to a mock. These hosts are composed
+        # directly from validated descriptors in EXTERNAL mode - they may report
+        # failures if their local endpoint isn't running, but remain labelled as real.
         if model_host is None:
             if (
                 provider_config.provider_mode is ProviderMode.EXTERNAL
                 and descriptor.backend in {"ollama", "lm_studio", "llama_cpp"}
                 and descriptor.is_configured()
             ):
+                endpoint = descriptor.endpoint or managed_endpoint
                 model_host = OpenAICompatibleLocalModelHost(
                     backend=descriptor.backend,
-                    endpoint=descriptor.endpoint or None,
+                    endpoint=endpoint or None,
                     api_key_env=descriptor.api_key_env,
                 )
                 configured_model_profile = ModelProfile(
@@ -241,7 +285,7 @@ def build_default_services(
                     backend=descriptor.backend,
                     context_limit=32768,
                     generation_limit=256,
-                    compatibility={"endpoint": descriptor.endpoint} if descriptor.endpoint else {},
+                    compatibility={"endpoint": endpoint} if endpoint else {},
                 )
             else:
                 # Not configured as external loopback: use a real fail-closed
@@ -499,6 +543,7 @@ def build_default_services(
         voice_manager=voice_manager,
         delegation_manager=delegation_manager,
         gaming_manager=gaming_manager,
+        llama_server=llama_server,
         conversation_manager=_build_conversation_manager(db_path, model_manager),
         configured_model_profile=configured_model_profile,
     )
