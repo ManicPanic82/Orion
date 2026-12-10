@@ -75,5 +75,7 @@ What this proves:
   Ollama's model load on first use. Repeating the check reuses the loaded model.
 - Cancellation, timeout and mid-generation failure handling are covered by unit
   tests, not by this live run.
-- The GTX 980 Maxwell profile remains unvalidated until the card is installed;
-  see `docs/operations/HARDWARE_CHECKLIST.md`.
+- The GTX 980 Maxwell profile is now validated separately:
+  `docs/implementation/GTX980_MAXWELL_VALIDATION.md` (ggml CUDA works,
+  CTranslate2 CUDA does not, Ollama cannot target the card). See also
+  `docs/operations/HARDWARE_CHECKLIST.md`.

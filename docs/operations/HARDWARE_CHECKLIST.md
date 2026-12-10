@@ -1,6 +1,9 @@
 # Workstation Hardware Validation Checklist
 
-This document records requirements, not a claim that the GTX 980 has been installed or validated.
+The GTX 980 is installed and its runtime behaviour is validated in
+[`../implementation/GTX980_MAXWELL_VALIDATION.md`](../implementation/GTX980_MAXWELL_VALIDATION.md)
+(2026-12-06/10). Items below are ticked only where evidence was observed; the
+physical checks remain the user's responsibility.
 
 ## Current planning configuration
 
@@ -28,15 +31,15 @@ Do not provide unconditional installation approval until PSU, connectors, cleara
 
 ## After installation
 
-- [ ] Confirm BIOS and Windows detect both GPUs.
-- [ ] Record device names, IDs, driver version, memory, and compute capability.
-- [ ] Confirm GTX 1660 training environment still works unchanged.
-- [ ] Identify an inference backend that supports Maxwell 5.2.
-- [ ] Run a small inference smoke test on GTX 980.
-- [ ] Record VRAM/RAM, load time, first-token latency, tokens/sec, and temperature.
-- [ ] Run a sustained stability test.
-- [ ] Test model unload/reload and recovery.
-- [ ] Confirm GPU selection is explicit and does not assume VRAM pooling.
+- [x] Confirm BIOS and Windows detect both GPUs. (`nvidia-smi` + Orion inventory, 2026-12-06)
+- [x] Record device names, IDs, driver version, memory, and compute capability. (GTX 980 4096 MiB, Maxwell 5.2, driver 560.94, CUDA 12.6, PCI 0000:02:00.0)
+- [ ] Confirm GTX 1660 training environment still works unchanged. (1660 inference and STT verified; real training needs a trainer from the user)
+- [x] Identify an inference backend that supports Maxwell 5.2. (llama.cpp/ggml CUDA works; CTranslate2 CUDA does not)
+- [x] Run a small inference smoke test on GTX 980. (Orion chat + ModelPlanner, 0.60 s / 3.80 s)
+- [x] Record VRAM/RAM, load time, first-token latency, tokens/sec, and temperature. (2.57 s load, 0.225 s TTFT, 39.6 tok/s, 2770 MB peak, 76-78 °C)
+- [x] Run a sustained stability test. (60 completions / 207 s, -0.11% drift)
+- [x] Test model unload/reload and recovery. (VRAM returns to baseline; reload succeeds)
+- [x] Confirm GPU selection is explicit and does not assume VRAM pooling. (`--device CUDA1`; no pooling)
 
 ## Model benchmark matrix
 
