@@ -15,8 +15,10 @@ class StreamingHost(MockModelHost):
         super().__init__()
         self.started = threading.Event()
         self.release = threading.Event()
+        self.messages: list[dict[str, str]] = []
 
     def stream_chat(self, messages, *, on_delta, max_tokens=None, cancel_event=None):
+        self.messages = list(messages)
         self.started.set()
         self.release.wait(2)
         if cancel_event and cancel_event.is_set():
@@ -36,11 +38,41 @@ def _manager(tmp_path):
     return manager, host
 
 
+def _one_turn(manager, host, text):
+    conversation = manager.create()
+    worker = threading.Thread(
+        target=lambda: manager.respond(conversation.conversation_id, text, on_delta=lambda _: None)
+    )
+    worker.start()
+    assert host.started.wait(1)
+    host.release.set()
+    worker.join(2)
+    assert not worker.is_alive()
+    return host.messages
+
+
 def test_conversation_and_messages_survive_store_restart(tmp_path):
     store = ConversationStore(tmp_path / "conversations.db")
     conversation = ConversationManager(store, ModelManager()).create("saved")
     restarted = ConversationStore(tmp_path / "conversations.db")
     assert restarted.get(conversation.conversation_id).title == "saved"
+
+
+def test_chat_is_grounded_as_local_orion_without_action_claims(tmp_path):
+    manager, host = _manager(tmp_path)
+
+    messages = _one_turn(manager, host, "what gpu are you loaded on?")
+
+    system = messages[0]
+    assert system["role"] == "system"
+    content = system["content"]
+    assert "You are Orion" in content
+    assert "running locally" in content
+    assert "not a cloud service" in content
+    # The active profile is named honestly and no GPU is invented.
+    assert "mock" in content
+    assert "GTX" not in content
+    assert "cannot read, write, run or control anything" in content
 
 
 def test_cancel_marks_partial_turn_without_global_host_cancel(tmp_path):

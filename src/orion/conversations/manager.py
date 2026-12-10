@@ -98,18 +98,7 @@ class ConversationManager:
                 raise ModelLoadError("no model profile is connected and ready")
             history = self.store.messages(conversation_id)
             messages = self._context(history, self.model_manager.active_profile.context_limit)
-            messages.insert(
-                0,
-                {
-                    "role": "system",
-                    "content": (
-                        "You are Orion's Resident AI. Be clear and honest about uncertainty. "
-                        "Do not claim to have performed actions. When the user wants an action, "
-                        "explain that they can explicitly create a task through Orion's task "
-                        "pipeline, where existing permissions and approvals apply."
-                    ),
-                },
-            )
+            messages.insert(0, {"role": "system", "content": self._system_prompt()})
             host = self.model_manager.host
             stream = getattr(host, "stream_chat", None)
             if callable(stream):
@@ -148,6 +137,39 @@ class ConversationManager:
             with self._locks_guard:
                 self._active_cancellations.pop(conversation_id, None)
             lock.release()
+
+    def _system_prompt(self) -> str:
+        """Grounded identity: locally hosted, honest about what chat cannot do."""
+        parts = [
+            "You are Orion, a resident AI assistant running locally on the user's "
+            "Windows PC inside the Orion Workstation application. You are not a cloud "
+            "service: never claim to run on remote servers or to be unable to know "
+            "anything about the local machine."
+        ]
+        profile = self.model_manager.active_profile
+        base = getattr(profile, "base_model", None)
+        model_id = str(getattr(base, "identity", "") or "")
+        backend = str(getattr(base, "backend", "") or "")
+        if model_id:
+            served = f"You are served by the local model {model_id}"
+            if backend:
+                served += f" ({backend})"
+            parts.append(
+                served + " on this machine. If asked about specific hardware, "
+                "say only what you can actually see; Orion reports GPU details in its "
+                "System Monitor, not in the prompt."
+            )
+        parts.append(
+            "Be clear and honest about uncertainty. You have no tools in this chat: you "
+            "cannot read, write, run or control anything, and you must never say that you "
+            "can. If the user asks for an action on their files or PC, tell them to create "
+            "a task from their message in Orion's task pipeline, where registered "
+            "capabilities run under existing permissions and approvals. You also cannot "
+            "see this machine's hardware from here: never name a GPU model; say only that "
+            "you run locally on this machine and cannot tell which device serves you. "
+            "Orion's System Monitor shows the real hardware."
+        )
+        return " ".join(parts)
 
     def _lock_for(self, conversation_id: str) -> threading.Lock:
         with self._locks_guard:
