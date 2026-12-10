@@ -129,6 +129,19 @@ def test_prompt_carries_objective_and_only_registered_capabilities() -> None:
     assert isinstance(generator.calls[0]["cancel_event"], threading.Event)
 
 
+def test_repair_hint_is_included_in_the_prompt() -> None:
+    planner, generator = _planner(_plan_json())
+    planner.plan(
+        Objective(request="echo this safely"),
+        CAPABILITIES,
+        repair_hint="planner returned invalid input for 'echo': text is required",
+    )
+    prompt = generator.calls[0]["prompt"]
+    assert "previous plan was rejected" in prompt
+    assert "text is required" in prompt
+    assert "input_schema" in prompt
+
+
 def test_valid_plan_is_returned_as_validated_steps() -> None:
     planner, _ = _planner(_plan_json(expected_outcome="echoed text", timeout_s=12.5), max_retries=0)
     steps = planner.plan(Objective(request="echo hello"), CAPABILITIES)

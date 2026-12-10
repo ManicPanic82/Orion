@@ -57,7 +57,7 @@ All files live in the resolved application data directory (override with
 | File | Purpose | Default | Owner / validation |
 |---|---|---|---|
 | `settings.json` | UI preferences, active page, Core connection hints | schema 1; embedded Core; MOCK badges visible | `orion.config.store.SettingsStore`; atomic write, quarantine on corruption, refuse newer schema |
-| `providers.json` | Provider descriptors, automation scope and filesystem workspace roots | schema 3; `MOCK`; no extra roots/allowlist | `orion.config.providers.ProviderConfigurationStore`; strict keys, loopback model endpoints, absolute paths, shell rejection, atomic write |
+| `providers.json` | Provider descriptors, automation scope, filesystem workspace roots and managed llama.cpp server | schema 4; `MOCK`; no extra roots/allowlist | `orion.config.providers.ProviderConfigurationStore`; strict keys, loopback model endpoints, absolute paths, shell rejection, atomic write |
 | `core.token` | Core loopback bearer token | created on first standalone Core start | `orion.core.tokens`; DPAPI on Windows with explicit plaintext fallback; mode/reason stored in file; legacy plaintext readable |
 | `core.port` | Bound loopback port for remote Workstation | created by standalone Core | `orion.core.__main__`; removed on clean shutdown |
 | `core.lock` | Exclusive single-Core marker | created by standalone Core | `CoreInstanceLock`; a second Core exits before touching handshake files |

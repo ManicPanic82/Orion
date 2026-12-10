@@ -97,7 +97,14 @@ class ResidentAgent:
                 objective_id=task.objective_id, request=task.request or task.title
             )
             planned = self.plan_objective(objective)
-            steps = self._build_task_steps(planned)
+            try:
+                steps = self._build_task_steps(planned)
+            except ValueError as exc:
+                # One bounded repair attempt: the model gets the application's
+                # rejection reason and must correct its arguments. A second
+                # failure is final and fails the task closed.
+                planned = self.plan_objective(objective, repair_hint=str(exc))
+                steps = self._build_task_steps(planned)
             if cancel_event.is_set():
                 return self.task_manager.finish_cancellation(task_id)
             digest = self.plan_digest(task.request or task.title, steps, self.registry)
@@ -120,20 +127,17 @@ class ResidentAgent:
             with self.task_manager._lock:
                 self.task_manager._active.discard(task_id)
 
-    def plan_objective(self, objective: Objective) -> list[Any]:
+    def plan_objective(self, objective: Objective, *, repair_hint: str | None = None) -> list[Any]:
         available = self.registry.list_ids()
-        # NOTE: capability_specs keyword is supported below via _capability_specs.
         parameters = inspect.signature(self.planner.plan).parameters
+        keywords: dict[str, Any] = {}
         if "cancel_event" in parameters:
-            keywords: dict[str, Any] = {"cancel_event": None}
-            if "capability_specs" in parameters:
-                keywords["capability_specs"] = self._capability_specs()
-            return self.planner.plan(objective, available, **keywords)
+            keywords["cancel_event"] = None
         if "capability_specs" in parameters:
-            return self.planner.plan(
-                objective, available, capability_specs=self._capability_specs()
-            )
-        return self.planner.plan(objective, available)
+            keywords["capability_specs"] = self._capability_specs()
+        if repair_hint and "repair_hint" in parameters:
+            keywords["repair_hint"] = repair_hint
+        return self.planner.plan(objective, available, **keywords)
 
     def _capability_specs(self) -> list[dict[str, Any]]:
         """Return structured capability specs for planners that request them."""

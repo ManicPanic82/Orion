@@ -33,12 +33,22 @@ def _approve(agent: ResidentAgent, task):
     current = agent.task_manager.get_task(task.task_id)
     if current.state is TaskState.CREATED:
         agent.task_manager.begin_proposal(task.task_id)
-        steps = agent._build_task_steps([
-            type("Planned", (), {"capability_id": s.capability_id, "input": s.input,
-                                  "idempotency": s.idempotency.value, "timeout_s": s.timeout_s,
-                                  "expected_outcome": s.expected_outcome or "test outcome"})
-            for s in current.steps
-        ])
+        steps = agent._build_task_steps(
+            [
+                type(
+                    "Planned",
+                    (),
+                    {
+                        "capability_id": s.capability_id,
+                        "input": s.input,
+                        "idempotency": s.idempotency.value,
+                        "timeout_s": s.timeout_s,
+                        "expected_outcome": s.expected_outcome or "test outcome",
+                    },
+                )
+                for s in current.steps
+            ]
+        )
         digest = agent.plan_digest(current.request or current.title, steps, agent.registry)
         current = agent.task_manager.set_plan(task.task_id, steps, plan_hash=digest)
         agent.task_manager.release_execution(task.task_id)
@@ -230,7 +240,9 @@ def test_independent_tasks_execute_concurrently() -> None:
     for thread in threads:
         thread.join(2)
     assert all(not thread.is_alive() for thread in threads)
-    assert all(agent.task_manager.get_task(task.task_id).state is TaskState.COMPLETED for task in tasks)
+    assert all(
+        agent.task_manager.get_task(task.task_id).state is TaskState.COMPLETED for task in tasks
+    )
 
 
 def test_failure_represented() -> None:
@@ -320,3 +332,57 @@ def test_unknown_planner_idempotency_is_rejected() -> None:
         pass
     else:
         raise AssertionError("unknown planner idempotency should be rejected")
+
+
+def test_propose_claimed_task_repairs_a_rejected_plan_once(monkeypatch) -> None:
+    from orion.agent.models import PlannedStep
+
+    agent = _make_agent()
+    hints: list[str | None] = []
+
+    class _RepairingPlanner:
+        is_mock = False
+        is_model_driven = True
+
+        def plan(self, _objective, _available, *, repair_hint=None):
+            hints.append(repair_hint)
+            return [
+                PlannedStep(capability_id="echo", input={"text": "ok"}, idempotency="read_only")
+            ]
+
+    agent.planner = _RepairingPlanner()
+    real_build = agent._build_task_steps
+    calls = {"n": 0}
+
+    def flaky(planned):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ValueError("planner returned invalid input for 'echo': text is required")
+        return real_build(planned)
+
+    monkeypatch.setattr(agent, "_build_task_steps", flaky)
+    task = agent.accept_objective("say ok")
+
+    planned = agent.propose_claimed_task(task.task_id)
+
+    assert hints == [None, "planner returned invalid input for 'echo': text is required"]
+    assert calls["n"] == 2
+    assert planned.state is TaskState.AWAITING_APPROVAL
+
+
+def test_plan_repair_is_bounded_to_one_retry(monkeypatch) -> None:
+    agent = _make_agent()
+    calls = {"n": 0}
+
+    def always_invalid(_planned):
+        calls["n"] += 1
+        raise ValueError("invalid input")
+
+    monkeypatch.setattr(agent, "_build_task_steps", always_invalid)
+    task = agent.accept_objective("say ok")
+
+    failed = agent.propose_claimed_task(task.task_id)
+
+    assert failed.state is TaskState.FAILED
+    assert calls["n"] == 2
+    assert failed.failure_code == "planning_failed:ValueError"

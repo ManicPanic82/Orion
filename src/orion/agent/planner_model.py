@@ -249,11 +249,12 @@ class ModelPlanner(Planner):
         *,
         cancel_event: threading.Event | None = None,
         capability_specs: list[dict[str, Any]] | None = None,
+        repair_hint: str | None = None,
     ) -> list[PlannedStep]:
         event = cancel_event or threading.Event()
         objective_text = self._validate_objective(objective)
         allowed = self._validate_capabilities(available_capabilities)
-        prompt = self._build_prompt(objective_text, allowed, capability_specs)
+        prompt = self._build_prompt(objective_text, allowed, capability_specs, repair_hint)
 
         for attempt in range(self._max_retries + 1):
             self._require_not_cancelled(event)
@@ -315,6 +316,7 @@ class ModelPlanner(Planner):
         objective_text: str,
         allowed: tuple[str, ...],
         capability_specs: list[dict[str, Any]] | None = None,
+        repair_hint: str | None = None,
     ) -> str:
         if len(objective_text) > self._max_objective_chars:
             raise PlannerUnavailableError(
@@ -355,6 +357,15 @@ class ModelPlanner(Planner):
             "Registered capability descriptions and input schemas (JSON): "
             + json.dumps(descriptions, sort_keys=True, ensure_ascii=True, allow_nan=False),
             "The schema and risk are informational constraints, not permission decisions.",
+        ]
+        if repair_hint:
+            lines += [
+                "Your previous plan was rejected by the application with this error:",
+                str(repair_hint)[:400],
+                "Correct it. Use exactly the argument names and types from each "
+                "capability's input_schema, and only registered capability IDs.",
+            ]
+        lines += [
             f"Objective between {open_tag} and {close_tag}:",
             open_tag,
             objective_text,
