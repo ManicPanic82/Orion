@@ -12,6 +12,10 @@ from orion.models.manager import ModelManager
 
 DeltaCallback = Callable[[str], None]
 
+# The character budget in ``_context`` remains authoritative; this only bounds
+# how many rows are read from SQLite on each turn.
+_HISTORY_WINDOW = 400
+
 
 class ConversationBusyError(RuntimeError):
     """A response is already being generated for this conversation."""
@@ -96,7 +100,7 @@ class ConversationManager:
             self.store.add_message(assistant)
             if not self.model_manager.is_ready:
                 raise ModelLoadError("no model profile is connected and ready")
-            history = self.store.messages(conversation_id)
+            history = self.store.messages(conversation_id, limit=_HISTORY_WINDOW)
             messages = self._context(history, self.model_manager.active_profile.context_limit)
             messages.insert(0, {"role": "system", "content": self._system_prompt()})
             host = self.model_manager.host

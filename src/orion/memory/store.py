@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS memories (
     superseded_by TEXT,
     metadata TEXT NOT NULL DEFAULT '{}'
 );
+CREATE INDEX IF NOT EXISTS ix_memories_state_created ON memories(state, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_memories_scope_created ON memories(scope, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_memories_category_created ON memories(category, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_memories_project_created ON memories(project_id, created_at DESC);
 """
 
 

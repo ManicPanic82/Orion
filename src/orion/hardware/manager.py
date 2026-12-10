@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import platform
 import sys
-from typing import TYPE_CHECKING
+from collections import deque
+from typing import TYPE_CHECKING, Any
 
 from orion.hardware.capability import (
     CapabilityReport,
@@ -37,10 +38,33 @@ def _vendor_for_name(name: str) -> Vendor:
     return Vendor.OTHER
 
 
+# One PowerShell process per inventory collection: spawning five cost ~6.5 s.
+_INVENTORY_SCRIPT = (
+    "$result = [ordered]@{};"
+    "$result.cpu = (Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue "
+    "| Select-Object -First 1 -ExpandProperty Name);"
+    "$result.ram = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue "
+    "| Select-Object -First 1 -ExpandProperty TotalPhysicalMemory);"
+    "$result.os = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue "
+    "| Select-Object -First 1 Caption,Version,BuildNumber);"
+    "$result.gpu = (Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue "
+    "| Where-Object { $_.Name -and $_.Name -notlike '*Microsoft*' } "
+    "| Select-Object Name,DriverVersion,PNPDeviceID,AdapterRAM);"
+    "$tool = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue;"
+    "if ($tool) { $result.nvidia = ((& $tool.Source "
+    "--query-gpu=name,memory.total,driver_version,uuid "
+    '--format=csv,noheader,nounits) -join "`n") } '
+    "else { $result.nvidia = '' };"
+    "[pscustomobject]$result | ConvertTo-Json -Compress -Depth 4"
+)
+
+_MAX_TELEMETRY = 1000
+
+
 class HardwareManager:
     def __init__(self) -> None:
         self._inventory: HardwareInventory | None = None
-        self._telemetry: list[TelemetrySnapshot] = []
+        self._telemetry: deque[TelemetrySnapshot] = deque(maxlen=_MAX_TELEMETRY)
         self._benchmarks: list[BenchmarkResult] = []
 
     def _run_query(self, script: str, timeout: float = 15.0) -> str:
@@ -58,61 +82,51 @@ class HardwareManager:
         except Exception:
             return ""
 
-    def collect_inventory(self) -> HardwareInventory:
-        # Real collection: PowerShell (no external deps) queries on Windows.
-        cpu = self._run_query(
-            "(Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue "
-            "| Select-Object -First 1 -ExpandProperty Name)"
-        )
-        ram_bytes = self._run_query(
-            "(Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue "
-            "| Select-Object -First 1 -ExpandProperty TotalPhysicalMemory)"
-        )
+    def _collect_raw(self) -> dict[str, Any]:
+        """Run the single inventory query and decode its JSON (empty on failure)."""
+        raw = self._run_query(_INVENTORY_SCRIPT)
+        if not raw:
+            return {}
         try:
-            ram_mb = int(ram_bytes) // (1024 * 1024) if ram_bytes else 0
-        except ValueError:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def collect_inventory(self) -> HardwareInventory:
+        # Real collection: one PowerShell (no external deps) query on Windows.
+        raw = self._collect_raw()
+        cpu = str(raw.get("cpu") or "").strip()
+        try:
+            ram_mb = int(raw.get("ram") or 0) // (1024 * 1024)
+        except (TypeError, ValueError):
             ram_mb = 0
-        os_raw = self._run_query(
-            "(Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue "
-            "| Select-Object -First 1 Caption,Version,BuildNumber "
-            "| ConvertTo-Json -Compress)"
-        )
-        gpu_raw = self._run_query(
-            "Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue "
-            "| Where-Object { $_.Name -and $_.Name -notlike '*Microsoft*' } "
-            "| Select-Object Name,DriverVersion,PNPDeviceID,AdapterRAM "
-            "| ConvertTo-Json -Compress"
-        )
-        # WMI AdapterRAM is a 32-bit field on Windows and cannot reliably
-        # represent modern GPUs with more than 4 GiB. Prefer nvidia-smi when
-        # available for NVIDIA VRAM, driver, and device identity.
-        nvidia_raw = self._run_query(
-            "$tool = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue; "
-            "if ($tool) { & $tool.Source --query-gpu=name,memory.total,driver_version,uuid "
-            "--format=csv,noheader,nounits }"
-        )
+        os_raw = raw.get("os")
+        gpu_raw = raw.get("gpu")
+        nvidia_value = raw.get("nvidia")
+        if isinstance(nvidia_value, list):
+            nvidia_raw = "\n".join(str(item) for item in nvidia_value)
+        else:
+            nvidia_raw = str(nvidia_value or "")
 
         os_version = platform.platform()
-        if os_raw:
-            try:
-                os_data = json.loads(os_raw)
-                if isinstance(os_data, dict):
-                    caption = str(os_data.get("Caption", "")).strip()
-                    version = str(os_data.get("Version", "")).strip()
-                    build = str(os_data.get("BuildNumber", "")).strip()
-                    os_version = " ".join(part for part in (caption, version, build) if part)
-            except (TypeError, ValueError):
-                os_version = os_raw
+        if isinstance(os_raw, dict):
+            caption = str(os_raw.get("Caption", "")).strip()
+            version = str(os_raw.get("Version", "")).strip()
+            build = str(os_raw.get("BuildNumber", "")).strip()
+            os_version = " ".join(part for part in (caption, version, build) if part)
+        elif os_raw:
+            os_version = str(os_raw)
 
         gpu_items: list[dict[str, object] | str] = []
-        if gpu_raw:
-            try:
-                parsed = json.loads(gpu_raw)
-                gpu_items = parsed if isinstance(parsed, list) else [parsed]
-            except (TypeError, ValueError):
-                # Retain compatibility with a single plain-text device name
-                # returned by older PowerShell wrappers and test doubles.
-                gpu_items = [line.strip() for line in gpu_raw.splitlines() if line.strip()]
+        if isinstance(gpu_raw, dict):
+            gpu_items = [gpu_raw]
+        elif isinstance(gpu_raw, list):
+            gpu_items = gpu_raw
+        elif isinstance(gpu_raw, str) and gpu_raw:
+            # Retain compatibility with a single plain-text device name
+            # returned by older PowerShell wrappers and test doubles.
+            gpu_items = [line.strip() for line in gpu_raw.splitlines() if line.strip()]
 
         gpus: list[GPUInfo] = []
         for item in gpu_items:

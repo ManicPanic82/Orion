@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from orion.conversations import ConversationManager, ConversationStore
+from orion.conversations import ConversationManager, ConversationMessage, ConversationStore
 from orion.models.host import MockModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import BaseModelRef, ModelProfile
@@ -56,6 +56,20 @@ def test_conversation_and_messages_survive_store_restart(tmp_path):
     conversation = ConversationManager(store, ModelManager()).create("saved")
     restarted = ConversationStore(tmp_path / "conversations.db")
     assert restarted.get(conversation.conversation_id).title == "saved"
+
+
+def test_store_messages_window_keeps_only_the_most_recent(tmp_path):
+    store = ConversationStore(tmp_path / "conversations.db")
+    conversation = ConversationManager(store, ModelManager()).create()
+    for index in range(10):
+        store.add_message(
+            ConversationMessage.create(conversation.conversation_id, "user", f"m{index}")
+        )
+
+    recent = store.messages(conversation.conversation_id, limit=3)
+
+    assert [message.content for message in recent] == ["m7", "m8", "m9"]
+    assert len(store.messages(conversation.conversation_id)) == 10
 
 
 def test_chat_is_grounded_as_local_orion_without_action_claims(tmp_path):

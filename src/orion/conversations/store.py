@@ -93,13 +93,24 @@ class ConversationStore:
             ).fetchone()
         return Conversation(**dict(row)) if row else None
 
-    def messages(self, conversation_id: str) -> list[ConversationMessage]:
+    def messages(
+        self, conversation_id: str, *, limit: int | None = None
+    ) -> list[ConversationMessage]:
+        """Return messages in order; ``limit`` keeps only the most recent ones."""
         with self._lock, self._connect() as connection:
-            rows = connection.execute(
-                "SELECT * FROM conversation_messages WHERE conversation_id=? "
-                "ORDER BY rowid",
-                (conversation_id,),
-            ).fetchall()
+            if limit is None:
+                rows = connection.execute(
+                    "SELECT * FROM conversation_messages WHERE conversation_id=? ORDER BY rowid",
+                    (conversation_id,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT m.* FROM conversation_messages m "
+                    "JOIN (SELECT rowid AS rid FROM conversation_messages "
+                    "WHERE conversation_id=? ORDER BY rowid DESC LIMIT ?) w "
+                    "ON m.rowid = w.rid ORDER BY m.rowid",
+                    (conversation_id, max(1, int(limit))),
+                ).fetchall()
         return [ConversationMessage(**dict(row)) for row in rows]
 
     def add_message(self, message: ConversationMessage) -> None:

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -20,6 +23,27 @@ from orion.ui.widgets.card import Card
 __all__ = ["SystemMonitorPage"]
 
 
+class _Signals(QObject):
+    completed = Signal(str, object)
+    failed = Signal(str, str)
+
+
+class _Worker(QRunnable):
+    """Run slow hardware collection off the GUI thread."""
+
+    def __init__(self, name: str, call: Callable[[], object]) -> None:
+        super().__init__()
+        self.name = name
+        self.call = call
+        self.signals = _Signals()
+
+    def run(self) -> None:
+        try:
+            self.signals.completed.emit(self.name, self.call())
+        except Exception as error:
+            self.signals.failed.emit(self.name, f"{type(error).__name__}: {error}")
+
+
 class SystemMonitorPage(QWidget):
     """Shows the real hardware inventory from the Hardware Manager."""
 
@@ -33,6 +57,9 @@ class SystemMonitorPage(QWidget):
         self.setObjectName("SystemMonitorPage")
         self._vm = SystemMonitorViewModel(hardware_manager or HardwareManager())
         self._capability_vm = CapabilityMatrixViewModel(services)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._inventory_worker: _Worker | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
@@ -109,28 +136,11 @@ class SystemMonitorPage(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        inventory = self._vm.refresh()
-        gpus = ", ".join(
-            f"{gpu.name} [{gpu.vendor.value}] {gpu.memory_mb} MiB" for gpu in inventory.gpus
-        )
-        rows = {
-            "operating system": inventory.os_version or "unknown",
-            "architecture": inventory.os_arch,
-            "cpu": inventory.cpu or "unknown",
-            "ram": f"{inventory.ram_mb} MiB",
-            "gpu(s)": gpus or "unknown",
-            "python": inventory.python_version or "unknown",
-        }
-        for label, value in self._rows:
-            value.setText(str(rows.get(label, "")))
-        telemetry = self._vm.telemetry()
-        latest = telemetry[-1] if telemetry else None
-        if latest is not None:
-            self._telemetry_lines[0].setText(f"{latest.vram_total_mb:.0f}")
-            self._telemetry_lines[1].setText(f"{latest.vram_used_mb:.0f}")
-            self._telemetry_lines[2].setText(f"{latest.ram_total_mb:.0f}")
-            self._telemetry_lines[3].setText(f"{latest.ram_used_mb:.0f}")
+        """Refresh fast diagnostics synchronously; collect inventory in a worker."""
+        self._refresh_diagnostics()
+        self._refresh_inventory()
 
+    def _refresh_diagnostics(self) -> None:
         capability = self._vm.capability()
         validation = capability.validation
         modules = ", ".join(
@@ -149,3 +159,43 @@ class SystemMonitorPage(QWidget):
         self._matrix_list.clear()
         for row_item in self._capability_vm.rows():
             self._matrix_list.addItem(QListWidgetItem(row_item.display()))
+
+    def _refresh_inventory(self) -> None:
+        # One collection at a time; the PowerShell query takes seconds.
+        if self._inventory_worker is not None:
+            return
+        worker = _Worker("inventory", self._vm.refresh)
+        worker.signals.completed.connect(self._inventory_ready)
+        worker.signals.failed.connect(self._inventory_failed)
+        self._inventory_worker = worker
+        self._pool.start(worker)
+
+    def _inventory_ready(self, _operation: str, inventory: object) -> None:
+        self._inventory_worker = None
+        gpus = ", ".join(
+            f"{gpu.name} [{gpu.vendor.value}] {gpu.memory_mb} MiB"
+            for gpu in getattr(inventory, "gpus", ())
+        )
+        rows = {
+            "operating system": getattr(inventory, "os_version", "") or "unknown",
+            "architecture": getattr(inventory, "os_arch", ""),
+            "cpu": getattr(inventory, "cpu", "") or "unknown",
+            "ram": f"{getattr(inventory, 'ram_mb', 0)} MiB",
+            "gpu(s)": gpus or "unknown",
+            "python": getattr(inventory, "python_version", "") or "unknown",
+        }
+        for label, value in self._rows:
+            value.setText(str(rows.get(label, "")))
+        telemetry = self._vm.telemetry()
+        latest = telemetry[-1] if telemetry else None
+        if latest is not None:
+            self._telemetry_lines[0].setText(f"{latest.vram_total_mb:.0f}")
+            self._telemetry_lines[1].setText(f"{latest.vram_used_mb:.0f}")
+            self._telemetry_lines[2].setText(f"{latest.ram_total_mb:.0f}")
+            self._telemetry_lines[3].setText(f"{latest.ram_used_mb:.0f}")
+
+    def _inventory_failed(self, _operation: str, message: str) -> None:
+        self._inventory_worker = None
+        for label, value in self._rows:
+            if label == "gpu(s)":
+                value.setText(f"inventory failed: {message[:200]}")

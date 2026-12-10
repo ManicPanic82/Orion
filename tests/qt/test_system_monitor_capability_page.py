@@ -46,6 +46,8 @@ def test_system_monitor_shows_observations_and_unvalidated_status(qtbot) -> None
 
     page = SystemMonitorPage(FakeHardware())  # type: ignore[arg-type]
     qtbot.addWidget(page)
+    # The inventory collection is asynchronous; wait for the worker to finish.
+    qtbot.waitUntil(lambda: page._inventory_worker is None)
     label = page.findChild(QLabel, "CapabilitySummary")
     assert label is not None
     text = label.text().lower()

@@ -327,37 +327,33 @@ def test_feedback_and_nested_action_data_are_redacted() -> None:
 
 
 def test_hardware_inventory_reports_multiple_gpus_and_windows_os(monkeypatch) -> None:
-    def query(self, script, timeout=15.0):
-        if "Win32_Processor" in script:
-            return "Test CPU"
-        if "TotalPhysicalMemory" in script:
-            return str(32 * 1024**3)
-        if "Win32_OperatingSystem" in script:
-            return json.dumps(
-                {"Caption": "Microsoft Windows 11 Pro", "Version": "10.0", "BuildNumber": "22631"}
-            )
-        if "Win32_VideoController" in script:
-            return json.dumps(
-                [
-                    {
-                        "Name": "NVIDIA GeForce RTX 4090",
-                        "DriverVersion": "555.1",
-                        "PNPDeviceID": "GPU-0",
-                        "AdapterRAM": 4 * 1024**3,
-                    },
-                    {
-                        "Name": "Intel UHD Graphics",
-                        "DriverVersion": "31.0",
-                        "PNPDeviceID": "GPU-1",
-                        "AdapterRAM": 512 * 1024**2,
-                    },
-                ]
-            )
-        if "nvidia-smi" in script:
-            return "NVIDIA GeForce RTX 4090, 24564, 555.1, GPU-0"
-        return ""
+    def collect_raw(self) -> dict[str, object]:
+        return {
+            "cpu": "Test CPU",
+            "ram": str(32 * 1024**3),
+            "os": {
+                "Caption": "Microsoft Windows 11 Pro",
+                "Version": "10.0",
+                "BuildNumber": "22631",
+            },
+            "gpu": [
+                {
+                    "Name": "NVIDIA GeForce RTX 4090",
+                    "DriverVersion": "555.1",
+                    "PNPDeviceID": "GPU-0",
+                    "AdapterRAM": 4 * 1024**3,
+                },
+                {
+                    "Name": "Intel UHD Graphics",
+                    "DriverVersion": "31.0",
+                    "PNPDeviceID": "GPU-1",
+                    "AdapterRAM": 512 * 1024**2,
+                },
+            ],
+            "nvidia": "NVIDIA GeForce RTX 4090, 24564, 555.1, GPU-0",
+        }
 
-    monkeypatch.setattr(HardwareManager, "_run_query", query)
+    monkeypatch.setattr(HardwareManager, "_collect_raw", collect_raw)
     inventory = HardwareManager().collect_inventory()
     assert inventory.os_version == "Microsoft Windows 11 Pro 10.0 22631"
     assert inventory.ram_mb == 32768

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +23,28 @@ from orion.ui.widgets.card import Card
 from orion.ui.widgets.status_pill import StatusPill
 
 __all__ = ["VoicePage"]
+
+
+class _Signals(QObject):
+    completed = Signal(str, object)
+    failed = Signal(str, str)
+
+
+class _Worker(QRunnable):
+    """Run blocking speech work off the GUI thread."""
+
+    def __init__(self, name: str, call: Callable[[], object]) -> None:
+        super().__init__()
+        self.name = name
+        self.call = call
+        self.signals = _Signals()
+
+    def run(self) -> None:
+        try:
+            self.signals.completed.emit(self.name, self.call())
+        except Exception as error:
+            self.signals.failed.emit(self.name, f"{type(error).__name__}: {error}")
+
 
 _STATUS = {
     "MOCK": ("MOCK", "mock"),
@@ -40,6 +64,9 @@ class VoicePage(QWidget):
         super().__init__(parent)
         self.setObjectName("VoicePage")
         self._vm = view_model or VoiceViewModel.from_provider(provider)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._ptt_worker: _Worker | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
@@ -114,10 +141,27 @@ class VoicePage(QWidget):
         )
 
     def _stop_ptt(self) -> None:
-        text = self._vm.stop_push_to_talk()
+        # Transcription blocks for the whole STT duration; never on the GUI thread.
+        if self._ptt_worker is not None:
+            return
+        worker = _Worker("ptt_stop", self._vm.stop_push_to_talk)
+        worker.signals.completed.connect(self._ptt_stopped)
+        worker.signals.failed.connect(self._ptt_failed)
+        self._ptt_worker = worker
+        self._voice_action.setText("Transcribing…")
+        self._pool.start(worker)
+
+    def _ptt_stopped(self, _operation: str, text: object) -> None:
+        self._ptt_worker = None
+        value = str(text or "")
         self._voice_action.setText(
-            f"Transcript submitted: {text[:120]}" if text else "No transcript available."
+            f"Transcript submitted: {value[:120]}" if value else "No transcript available."
         )
+        self.refresh()
+
+    def _ptt_failed(self, _operation: str, message: str) -> None:
+        self._ptt_worker = None
+        self._voice_action.setText(f"Push-to-talk failed: {message[:200]}")
         self.refresh()
 
     def _stop_speech_clicked(self) -> None:

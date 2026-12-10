@@ -9,26 +9,20 @@ from orion.hardware import BenchmarkResult, HardwareManager, TelemetrySnapshot
 from orion.hardware.models import Vendor
 
 
-def _fake_queries(cpu="", ram_bytes="", gpu=""):
-    def _run_query(self: HardwareManager, script: str, timeout: float = 15.0) -> str:
-        if "Win32_Processor" in script:
-            return cpu
-        if "TotalPhysicalMemory" in script:
-            return ram_bytes
-        if "Win32_VideoController" in script:
-            return gpu
-        return ""
+def _fake_raw(cpu="", ram="", gpu="", os_value=None):
+    def _collect_raw(self: HardwareManager) -> dict[str, object]:
+        return {"cpu": cpu, "ram": ram, "gpu": gpu, "os": os_value, "nvidia": ""}
 
-    return _run_query
+    return _collect_raw
 
 
 def test_inventory_collects_real_values_when_queries_succeed(monkeypatch) -> None:
     monkeypatch.setattr(
         HardwareManager,
-        "_run_query",
-        _fake_queries(
+        "_collect_raw",
+        _fake_raw(
             cpu="AMD Ryzen 9 7950X",
-            ram_bytes=str(64 * 1024**3),
+            ram=str(64 * 1024**3),
             gpu="NVIDIA GeForce RTX 4090",
         ),
     )
@@ -53,11 +47,39 @@ def _vendor_is(name: str, expected: Vendor) -> bool:
 
 
 def test_inventory_falls_back_when_queries_return_nothing(monkeypatch) -> None:
-    monkeypatch.setattr(HardwareManager, "_run_query", _fake_queries())
+    monkeypatch.setattr(HardwareManager, "_collect_raw", _fake_raw())
     inv = HardwareManager().collect_inventory()
     assert inv.cpu == "unknown"
     assert inv.ram_mb == 0
     assert inv.gpus[0].name == "unknown"
+
+
+def test_inventory_uses_a_single_powershell_query(monkeypatch) -> None:
+    scripts: list[str] = []
+
+    def query(self: HardwareManager, script: str, timeout: float = 15.0) -> str:
+        scripts.append(script)
+        return (
+            '{"cpu":"Test CPU","ram":"1073741824",'
+            '"gpu":[{"Name":"NVIDIA GeForce GTX 980"}],"nvidia":""}'
+        )
+
+    monkeypatch.setattr(HardwareManager, "_run_query", query)
+    inventory = HardwareManager().collect_inventory()
+
+    assert len(scripts) == 1
+    assert inventory.cpu == "Test CPU"
+    assert inventory.ram_mb == 1024
+    assert inventory.gpus[0].name == "NVIDIA GeForce GTX 980"
+
+
+def test_telemetry_is_bounded() -> None:
+    from orion.hardware.manager import _MAX_TELEMETRY
+
+    mgr = HardwareManager()
+    for _ in range(_MAX_TELEMETRY + 25):
+        mgr.record_telemetry(TelemetrySnapshot())
+    assert len(mgr.get_telemetry()) == _MAX_TELEMETRY
 
 
 def test_inventory_collected() -> None:
@@ -88,19 +110,32 @@ def test_report_saved() -> None:
 
 
 def test_inventory_collects_all_gpus_os_and_memory(monkeypatch) -> None:
-    def query(self: HardwareManager, script: str, timeout: float = 15.0) -> str:
-        if "Win32_OperatingSystem" in script:
-            return '{"Caption":"Microsoft Windows 10 Pro","Version":"10.0.19045","BuildNumber":"19045","OSArchitecture":"64-bit"}'
-        if "Win32_VideoController" in script:
-            return (
-                '[{"Name":"NVIDIA GeForce GTX 1660","AdapterRAM":6442450944,'
-                '"DriverVersion":"1.2.3","PNPDeviceID":"PCI\\\\VEN_10DE"},'
-                '{"Name":"Intel UHD Graphics","AdapterRAM":1073741824,'
-                '"DriverVersion":"4.5.6","PNPDeviceID":"PCI\\\\VEN_8086"}]'
-            )
-        return ""
-
-    monkeypatch.setattr(HardwareManager, "_run_query", query)
+    monkeypatch.setattr(
+        HardwareManager,
+        "_collect_raw",
+        _fake_raw(
+            os_value={
+                "Caption": "Microsoft Windows 10 Pro",
+                "Version": "10.0.19045",
+                "BuildNumber": "19045",
+                "OSArchitecture": "64-bit",
+            },
+            gpu=[
+                {
+                    "Name": "NVIDIA GeForce GTX 1660",
+                    "AdapterRAM": 6442450944,
+                    "DriverVersion": "1.2.3",
+                    "PNPDeviceID": "PCI\\VEN_10DE",
+                },
+                {
+                    "Name": "Intel UHD Graphics",
+                    "AdapterRAM": 1073741824,
+                    "DriverVersion": "4.5.6",
+                    "PNPDeviceID": "PCI\\VEN_8086",
+                },
+            ],
+        ),
+    )
     inventory = HardwareManager().collect_inventory()
     assert inventory.os_version == "Microsoft Windows 10 Pro 10.0.19045 19045"
     # Their clean tip uses platform.machine() ("AMD64" on Windows).

@@ -61,7 +61,9 @@ class ResidentAIChatPage(QWidget):
         self._active_delta = None
         self._last_user_text = ""
         self._status_timer = QTimer(self)
-        self._status_timer.setInterval(5000)
+        # Core pushes events; this is only a slow fallback while the page is
+        # visible (it performs a localhost health request on each tick).
+        self._status_timer.setInterval(30_000)
         self._status_timer.timeout.connect(self._refresh_status)
 
         outer = QVBoxLayout(self)
@@ -137,7 +139,14 @@ class ResidentAIChatPage(QWidget):
         self._sync_send_state()
         self._refresh_status()
         self.refresh()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
         self._status_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._status_timer.stop()
+        super().hideEvent(event)
 
     def refresh(self) -> None:
         if self._loading:

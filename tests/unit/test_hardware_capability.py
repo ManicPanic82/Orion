@@ -220,14 +220,10 @@ def test_manager_capability_report_collects_when_no_cache(
 ) -> None:
     manager = HardwareManager()
 
-    def query(self: HardwareManager, script: str, timeout: float = 15.0) -> str:
-        if "Win32_Processor" in script:
-            return "Fake CPU"
-        if "Win32_VideoController" in script:
-            return "NVIDIA GeForce GTX 1660"
-        return ""
+    def collect_raw(self: HardwareManager) -> dict[str, object]:
+        return {"cpu": "Fake CPU", "gpu": "NVIDIA GeForce GTX 1660"}
 
-    monkeypatch.setattr(HardwareManager, "_run_query", query)
+    monkeypatch.setattr(HardwareManager, "_collect_raw", collect_raw)
     report = manager.capability_report(probe_fn=lambda: FakeProbe())
     assert manager._inventory is not None
     assert report.as_dict()["observation"]["cpu"] == "Fake CPU"

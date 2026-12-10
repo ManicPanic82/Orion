@@ -48,6 +48,7 @@ def test_voice_page_buttons_drive_the_view_model(qtbot) -> None:
 
     qtbot.mouseClick(page.findChild(QPushButton, "PushToTalkStart"), Qt.MouseButton.LeftButton)
     qtbot.mouseClick(page.findChild(QPushButton, "PushToTalkStop"), Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: "stop" in fake.calls)
     qtbot.mouseClick(page.findChild(QPushButton, "StopSpeaking"), Qt.MouseButton.LeftButton)
 
     assert fake.calls == ["start", "stop", "stop-speaking"]
@@ -60,5 +61,6 @@ def test_voice_page_shortcuts_drive_the_view_model(qtbot) -> None:
 
     _shortcut(page, "Ctrl+Shift+M").activated.emit()
     _shortcut(page, "Ctrl+Shift+T").activated.emit()
+    qtbot.waitUntil(lambda: "stop" in fake.calls)
 
     assert fake.calls == ["start", "stop"]
