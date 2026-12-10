@@ -1,4 +1,4 @@
-"""Local Ollama and LM Studio adapters using OpenAI-compatible chat completions.
+"""Local Ollama, LM Studio and llama.cpp adapters using OpenAI-compatible chat.
 
 The adapter uses the standard library only. It talks to a configured local
 HTTP endpoint and never downloads or loads model weights itself.
@@ -23,6 +23,9 @@ from orion.models.state import ModelLoadState
 _DEFAULT_ENDPOINTS = {
     "ollama": "http://127.0.0.1:11434/v1",
     "lm_studio": "http://127.0.0.1:1234/v1",
+    # llama-server's default port; see docs/operations/GTX980 notes for the
+    # validated 980 deployment on a custom port.
+    "llama_cpp": "http://127.0.0.1:8080/v1",
 }
 
 
@@ -31,7 +34,7 @@ class LocalEndpointError(ModelLoadError):
 
 
 class OpenAICompatibleLocalModelHost(BaseHostAdapter):
-    """Real local model host for Ollama, LM Studio, and compatible servers."""
+    """Real local model host for Ollama, LM Studio, llama.cpp and compatible servers."""
 
     def __init__(
         self,

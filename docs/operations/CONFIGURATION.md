@@ -156,8 +156,8 @@ widened by environment variables or by model-generated configuration.
 # Resident AI local model setup
 
 Resident AI defaults to the clearly labelled mock unless a local model host is
-explicitly configured. It reuses Orion's model host and accepts Ollama or LM
-Studio through their OpenAI-compatible local API.
+explicitly configured. It reuses Orion's model host and accepts Ollama, LM
+Studio or llama.cpp through their OpenAI-compatible local API.
 
 Edit `%APPDATA%\Orion\providers.json` (or the path returned by Orion's
 `app_data_dir()`) with a descriptor such as:
@@ -178,7 +178,9 @@ Edit `%APPDATA%\Orion\providers.json` (or the path returned by Orion's
 ```
 
 For LM Studio, set `backend` to `lm_studio` and use
-`http://127.0.0.1:1234/v1`. If authentication is enabled, put only the
+`http://127.0.0.1:1234/v1`. For llama.cpp, set `backend` to `llama_cpp` and use
+the `llama-server` address (`http://127.0.0.1:8080/v1` by default; the port is
+whatever you passed to `--port`). If authentication is enabled, put only the
 environment variable name in `api_key_env`; keep its value out of this file.
 The endpoint must be loopback HTTP. Orion checks `/v1/models` and verifies the
 selected ID when Core starts. Restart Orion after changing the file. An

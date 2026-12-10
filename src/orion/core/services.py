@@ -15,9 +15,9 @@ subsystems the roadmap phases introduce into the resident agent pipeline:
   backed by a labelled mock by default or a configured local model host.
 
 Real provider boundaries (voice, delegation, gaming, automation scope, model
-host, trainer and evaluator) are opt-in. Ollama and LM Studio model hosts are
-composed from validated loopback descriptors; other real providers are injected
-as callables/adapters. :class:`orion.config.providers.ProviderConfiguration`
+host, trainer and evaluator) are opt-in. Ollama, LM Studio and llama.cpp model
+hosts are composed from validated loopback descriptors; other real providers are
+injected as callables/adapters. :class:`orion.config.providers.ProviderConfiguration`
 describes only non-secret selections and never supplies a callable. Without
 selection or injection the labelled mocks remain in use and gaming stays
 honestly unavailable.
@@ -226,7 +226,7 @@ def build_default_services(
         if model_host is None:
             if (
                 provider_config.provider_mode is ProviderMode.EXTERNAL
-                and descriptor.backend in {"ollama", "lm_studio"}
+                and descriptor.backend in {"ollama", "lm_studio", "llama_cpp"}
                 and descriptor.is_configured()
             ):
                 model_host = OpenAICompatibleLocalModelHost(

@@ -202,7 +202,6 @@ def test_local_model_provider_configuration_and_v1_upgrade() -> None:
     assert any("loopback" in issue for issue in unsafe.validate())
 
 
-
 def test_external_ollama_configuration_composes_shared_real_host(tmp_path: Path) -> None:
     config = ProviderConfiguration(
         provider_mode=ProviderMode.EXTERNAL,
@@ -230,6 +229,34 @@ def test_external_ollama_configuration_composes_shared_real_host(tmp_path: Path)
     assert services.configured_model_profile.base_model.backend == "ollama"
     assert services.configured_model_profile.compatibility["endpoint"] == (
         "http://127.0.0.1:11434/v1"
+    )
+
+
+def test_external_llama_cpp_configuration_composes_shared_real_host(tmp_path: Path) -> None:
+    config = ProviderConfiguration(
+        provider_mode=ProviderMode.EXTERNAL,
+        model_host=ProviderDescriptor(
+            label="llama.cpp",
+            backend="llama_cpp",
+            model="qwen2.5-coder-3b",
+            endpoint="http://127.0.0.1:8091/v1",
+        ),
+    )
+
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        provider_config=config,
+    )
+
+    host = services.model_manager.host
+    assert isinstance(host, OpenAICompatibleLocalModelHost)
+    assert host.is_mock is False
+    assert host.backend == "llama_cpp"
+    assert isinstance(services.agent.planner, ModelPlanner)
+    assert services.configured_model_profile is not None
+    assert services.configured_model_profile.base_model.backend == "llama_cpp"
+    assert services.configured_model_profile.compatibility["endpoint"] == (
+        "http://127.0.0.1:8091/v1"
     )
 
 

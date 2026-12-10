@@ -62,3 +62,24 @@ def test_local_model_host_refuses_non_loopback_endpoint():
 
     with pytest.raises(ValueError, match="loopback"):
         OpenAICompatibleLocalModelHost("ollama", endpoint="http://example.com:11434/v1")
+
+
+def test_llama_cpp_backend_is_supported_with_llama_server_default_endpoint():
+    host = OpenAICompatibleLocalModelHost("llama_cpp")
+    assert host.backend == "llama_cpp"
+    assert host.endpoint == "http://127.0.0.1:8080/v1"
+    assert host.is_mock is False
+
+
+def test_llama_cpp_backend_streams_through_an_explicit_loopback_endpoint():
+    with Endpoint() as endpoint:
+        host = OpenAICompatibleLocalModelHost("llama_cpp", endpoint=endpoint.url)
+        profile = ModelProfile(
+            profile_id="llama-cpp-tiny",
+            base_model=BaseModelRef(identity="tiny", backend="llama_cpp"),
+            compatibility={"endpoint": endpoint.url},
+        )
+        host.load(profile)
+        chunks: list[str] = []
+        host.stream_chat([{"role": "user", "content": "hi"}], on_delta=chunks.append)
+        assert "".join(chunks) == "hello"

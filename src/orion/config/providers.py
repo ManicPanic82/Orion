@@ -119,7 +119,7 @@ class ProviderDescriptor:
             _validate_loopback_endpoint(self.endpoint, f"{prefix}.endpoint", problems)
         if self.api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", self.api_key_env):
             problems.append(f"{prefix}.api_key_env: expected an environment variable name")
-        if self.backend in {"ollama", "lm_studio"} and not self.model:
+        if self.backend in {"ollama", "lm_studio", "llama_cpp"} and not self.model:
             problems.append(f"{prefix}.model: a model identifier is required for {self.backend}")
 
     def to_dict(self) -> dict[str, str]:
@@ -229,9 +229,7 @@ class FilesystemProviderConfig:
         section = _section(raw, prefix, problems)
         _reject_unknown_keys(section, ("allowed_roots",), prefix, problems)
         return cls(
-            allowed_roots=_strings(
-                section, "allowed_roots", f"{prefix}.allowed_roots", problems
-            )
+            allowed_roots=_strings(section, "allowed_roots", f"{prefix}.allowed_roots", problems)
         )
 
 
