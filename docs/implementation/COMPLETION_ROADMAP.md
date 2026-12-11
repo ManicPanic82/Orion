@@ -193,3 +193,91 @@ Exit criteria:
 - Selected game window and adapter.
 - Hardware test plan for GTX 980 and sustained operation.
 - Whether to expose memory restore in the UI.
+
+
+## Current evidence snapshot (2026-12-11)
+
+This section supersedes older status statements above where later validation
+has changed the evidence. It does not waive the exit criteria of any phase.
+
+### Confirmed since the earlier phase notes
+
+- Resident model: a real OpenAI-compatible local host and `ModelPlanner` are
+  wired. Live chat and planning were validated with `qwen2.5-coder:3b` on the
+  GTX 1660 (see `MODEL_RUNTIME_VALIDATION.md`). A separate live check validated
+  Core READY, chat and model-driven planning through llama.cpp on the GTX 980
+  (see `GTX980_MAXWELL_VALIDATION.md`). Approved task execution remains
+  permission-gated. Model failure/recovery and broader prompt-quality testing
+  remain acceptance work.
+- Voice: real STT/TTS adapters, a Win32 global push-to-talk hotkey, VAD
+  endpointing, TTS chunking and barge-in are implemented. The current workstation
+  has no microphone input device and no live capture source is attached to
+  `VoiceManager`; live microphone capture is therefore not validated. CPU STT
+  works; CTranslate2 CUDA fails on the GTX 980.
+- Delegation: `LocalDelegationTransport` is an in-process local transport, not
+  an external network/main-agent transport. Structured handoff, progress,
+  verification and fail-closed permission boundaries are implemented.
+- Gaming: a concrete selected-window adapter exists and is unit-tested, but
+  there is no complete live visual-action/game-learning loop or real-game
+  validation.
+- Hardware: the GTX 980 has a measured, sustained 207-second
+  `qwen2.5-coder:3b` Q4_K_M llama.cpp CUDA run at about 39.5 tokens/s, with
+  about 2.77 GB peak VRAM and 78 °C peak temperature. This is backend- and
+  model-specific. Ollama GPU pinning to the 980 is unreliable, and CTranslate2
+  CUDA STT does not work on it. The GTX 1660 remains faster in the same model
+  test. No VRAM pooling is possible.
+- Automation: the scoped default-deny path has been smoke-tested. Windows Job
+  Objects provide process-tree lifetime containment in the hardened process
+  runner, but a restricted token/AppContainer or equivalent low-privilege OS
+  sandbox has not been validated.
+- Memory: hybrid FTS5 + deterministic local hashed n-gram retrieval and
+  consolidation are implemented. The recorded labelled test improved recall@3
+  from 0.75 to 1.0; this is lexical-fuzzy retrieval, not model-backed semantic
+  embeddings. Confidence decay remains outstanding.
+- Engineering hygiene: the Windows CI workflow runs Ruff, documentation-link
+  checks, the full pytest suite and an offscreen smoke launch. The last reviewed
+  CI run failed during pytest collection because NumPy was imported by
+  `tests/unit/test_kokoro_tts.py` but was missing from the `dev` extra. The
+  repair branch adds NumPy to `.[dev]` and adds `pip check`; the result must
+  be confirmed by a fresh CI run before this gate is marked green.
+
+### Remaining acceptance work
+
+1. **Resident operation:** test startup, cold/warm model load, health loss,
+   timeout, cancellation, server restart and recovery across the selected
+   profile; add a small prompt/plan regression set and retain the actual model,
+   backend, device, context and results.
+2. **Voice:** attach and validate a real microphone capture backend on a device
+   with a working input source; verify privacy pause, global hotkey, VAD,
+   transcript confidence and barge-in end to end. Do not claim live microphone
+   input on a machine with no input device.
+3. **Delegation:** implement and test the explicitly selected external transport
+   and endpoint. Until then, label the in-process transport accurately.
+4. **Gaming:** complete selected-window observation/action wiring, foreground
+   input containment, interrupt, episode recording and outcome evaluation; test
+   on a user-selected game window.
+5. **Learning:** connect `RealTrainerConnector` to an actual trainer without
+   modifying another project or its environment; run held-out evaluation,
+   candidate promotion approval and rollback tests.
+6. **Security:** decide whether the product requires restricted-token or
+   AppContainer isolation beyond the existing Job Object process-tree
+   containment. Do not treat a Job Object alone as a security sandbox.
+7. **Final acceptance:** run the entire suite and all configured quality gates
+   from a clean Windows checkout, then complete real-provider/hardware tests and
+   publish a final evidence-backed acceptance report.
+
+### Inputs that cannot safely be invented by an implementation agent
+
+- Which external delegation service/transport and endpoint Orion should use.
+- Which game/window should be targeted for live visual interaction.
+- Which real trainer command, endpoint, model and dataset contract should be
+  used for training validation.
+- Which microphone/audio device should be treated as the live capture source.
+- Whether to enable a stronger OS isolation boundary and what capabilities it
+  must permit.
+- The final resident model profile and its operational budget if the user
+  wants a profile different from the currently validated Qwen 2.5 Coder 3B
+  configuration.
+
+These are product/environment decisions, not missing code that can be safely
+filled with guessed defaults.
