@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from orion.experience.manager import ExperienceRecorder
+from orion.experience.models import PrivacyState, QualityState
 from orion.learning.manager import LearningManager
 from orion.ui.viewmodels.experience_learning_vm import ExperienceLearningViewModel
 from orion.ui.widgets.card import Card
@@ -353,6 +354,7 @@ class ExperienceLearningPage(QWidget):
             "Review privacy state",
             "Enter privacy state (approved/redacted/pending/rejected):",
             "approved",
+            allowed={item.value for item in PrivacyState},
         )
         if not ok:
             return
@@ -386,7 +388,10 @@ class ExperienceLearningPage(QWidget):
             return
 
         state, ok = self._get_enum_input(
-            "Review quality state", "Enter quality state (approved/pending/rejected):", "approved"
+            "Review quality state",
+            "Enter quality state (approved/pending/rejected):",
+            "approved",
+            allowed={item.value for item in QualityState},
         )
         if not ok:
             return
@@ -467,10 +472,33 @@ class ExperienceLearningPage(QWidget):
         )
         self.refresh()
 
-    def _get_enum_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
-        """Simple enum-style input dialog."""
-        text, ok = self._show_input_dialog(title, label, default)
-        return (text, ok) if ok else (default, False)
+    def _get_enum_input(
+        self,
+        title: str,
+        label: str,
+        default: str,
+        *,
+        allowed: set[str] | None = None,
+    ) -> tuple[str, bool]:
+        """Simple enum-style input dialog; returns ``(value, accepted)``.
+
+        ``_show_input_dialog`` returns text or None, so the result is checked
+        rather than unpacked. An entered value outside ``allowed`` is rejected
+        with a visible explanation instead of raising later in the manager.
+        """
+        text = self._show_input_dialog(title, label, default)
+        if text is None:
+            return default, False
+        value = text.strip().lower()
+        if not value:
+            return default, False
+        if allowed is not None and value not in allowed:
+            self._show_info(
+                "Invalid value",
+                f"{value!r} is not valid. Choose one of: {', '.join(sorted(allowed))}.",
+            )
+            return default, False
+        return value, True
 
     def _get_multiline_input(self, title: str, label: str, default: str) -> tuple[str, bool]:
         """Multiline input dialog for field names."""
