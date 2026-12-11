@@ -16,7 +16,7 @@ from orion.ui.viewmodels.service_lookup import (
     services_from_provider,
 )
 
-__all__ = ["AutomationSnapshot", "AutomationViewModel"]
+__all__ = ["AutomationApprovalRow", "AutomationSnapshot", "AutomationViewModel"]
 
 _AUDIT_READERS = (
     "audit_records",
@@ -44,6 +44,24 @@ def _as_lines(value: Any) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class AutomationApprovalRow:
+    """A pending gateway decision that governs automation execution."""
+
+    approval_id: str
+    capability_id: str
+    action: str
+    resource: str
+    status: str
+
+    def display(self) -> str:
+        return (
+            f"{self.approval_id[:8]}  capability={self.capability_id}  "
+            f"action={self.action or '-'}  status={self.status}\n"
+            f"  resource={self.resource or '-'}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class AutomationSnapshot:
     """Authoritative allowlists and audit, or an explicit unavailable state."""
 
@@ -53,6 +71,7 @@ class AutomationSnapshot:
     allowed_executables: tuple[str, ...]
     audit: tuple[str, ...]
     audit_status: str
+    approvals: tuple[AutomationApprovalRow, ...] = ()
 
 
 class AutomationViewModel:
@@ -107,7 +126,59 @@ class AutomationViewModel:
             allowed_executables=tuple(sorted(executables)),
             audit=audit,
             audit_status=audit_status,
+            approvals=self._read_approvals(),
         )
+
+    # -- approval decisions ------------------------------------------------
+
+    def _gateway(self) -> Any:
+        executor = getattr(self._service, "executor", None)
+        return getattr(executor, "permission_gateway", None)
+
+    def _read_approvals(self) -> tuple[AutomationApprovalRow, ...]:
+        gateway = self._gateway()
+        if gateway is None:
+            return ()
+        try:
+            approvals = gateway.list_approvals()
+        except Exception:  # noqa: BLE001 - the page shows unavailable rows instead
+            return ()
+        rows: list[AutomationApprovalRow] = []
+        for item in approvals:
+            capability = _text(getattr(item, "capability_id", ""))
+            if capability != "automation.execute":
+                continue
+            rows.append(
+                AutomationApprovalRow(
+                    approval_id=_text(getattr(item, "approval_id", "")),
+                    capability_id=capability,
+                    action=_text(getattr(item, "action", "")),
+                    resource=_text(getattr(item, "resource", "")),
+                    status=_text(getattr(item, "status", "")),
+                )
+            )
+        return tuple(rows)
+
+    def approve(self, approval_id: str) -> str:
+        return self._decision("Approve", "approve", approval_id)
+
+    def deny(self, approval_id: str) -> str:
+        return self._decision("Deny", "deny", approval_id)
+
+    def _decision(self, label: str, method: str, approval_id: str) -> str:
+        gateway = self._gateway()
+        if gateway is None:
+            return f"{label} failed: the permission gateway is not connected."
+        call = getattr(gateway, method, None)
+        if not callable(call):
+            return f"{label} failed: the permission gateway does not support {method}."
+        try:
+            call(approval_id)
+        except KeyError as exc:
+            return f"{label} failed: {exc}"
+        except Exception as exc:  # noqa: BLE001 - reported, never hidden
+            return f"{label} failed: {type(exc).__name__}: {exc}"
+        return f"{label} succeeded for {approval_id[:8]}."
 
     # -- internals ---------------------------------------------------------
 

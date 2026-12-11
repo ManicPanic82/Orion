@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -36,11 +37,15 @@ class ExperienceLearningPage(QWidget):
         learning_manager: LearningManager | None,
         view_model: ExperienceLearningViewModel | None = None,
         parent: QWidget | None = None,
+        *,
+        remote: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("ExperienceLearningPage")
         self._vm = view_model or ExperienceLearningViewModel(
-            experience_recorder or ExperienceRecorder(), learning_manager or LearningManager()
+            experience_recorder or ExperienceRecorder(),
+            learning_manager or LearningManager(),
+            remote=remote,
         )
 
         outer = QVBoxLayout(self)
@@ -51,12 +56,30 @@ class ExperienceLearningPage(QWidget):
         title.setProperty("role", "display")
         outer.addWidget(title)
 
-        if self._vm.is_mock:
-            notice = QLabel(
-                "MOCK trainer: training runs and metrics are simulated, not measured.", self
-            )
-            notice.setProperty("role", "muted")
-            outer.addWidget(notice)
+        trainer_state, trainer_detail = self._vm.trainer_state
+        self._trainer_state = trainer_state
+        self._trainer_notice = QLabel(
+            self._trainer_notice_text(trainer_state, trainer_detail), self
+        )
+        self._trainer_notice.setObjectName("TrainerNotice")
+        self._trainer_notice.setProperty("role", "muted")
+        self._trainer_notice.setWordWrap(True)
+        outer.addWidget(self._trainer_notice)
+
+        self._remote_notice = QLabel(
+            (
+                "Remote Core: learning state is read-only here. "
+                "Refresh run and Cancel run are available."
+                if not self._vm.supports_pipeline_actions
+                else ""
+            ),
+            self,
+        )
+        self._remote_notice.setObjectName("RemoteLearningNotice")
+        self._remote_notice.setProperty("role", "muted")
+        self._remote_notice.setWordWrap(True)
+        self._remote_notice.setVisible(not self._vm.supports_pipeline_actions)
+        outer.addWidget(self._remote_notice)
 
         # --- Experiences card ---
 
@@ -120,6 +143,12 @@ class ExperienceLearningPage(QWidget):
         self._run_action_row = QHBoxLayout()
         self._run_action_row.setSpacing(8)
         self._run_action_row.addStretch(1)
+        self._btn_refresh_run = QPushButton("Refresh run", self)
+        self._btn_refresh_run.clicked.connect(self._on_refresh_run)
+        self._run_action_row.addWidget(self._btn_refresh_run)
+        self._btn_cancel_run = QPushButton("Cancel run", self)
+        self._btn_cancel_run.clicked.connect(self._on_cancel_run)
+        self._run_action_row.addWidget(self._btn_cancel_run)
         self._btn_evaluate = QPushButton("Evaluate candidate", self)
         self._btn_evaluate.clicked.connect(self._on_evaluate)
         self._run_action_row.addWidget(self._btn_evaluate)
@@ -147,9 +176,81 @@ class ExperienceLearningPage(QWidget):
         row.addWidget(self._refresh_button, 0)
         outer.addLayout(row)
 
+        self._apply_action_availability()
         self.refresh()
 
+        # Poll active runs only while the page is visible; a finished run is
+        # never re-queried and a trainer outage is silently retried next tick.
+        self._run_timer = QTimer(self)
+        self._run_timer.setInterval(5_000)
+        self._run_timer.timeout.connect(self._refresh_active_runs)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._run_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._run_timer.stop()
+        super().hideEvent(event)
+
+    def _refresh_active_runs(self) -> None:
+        active = [run for run in self._vm.runs() if run.status.value in {"queued", "running"}]
+        changed = False
+        for run in active:
+            try:
+                self._vm.refresh_run(run.run_id)
+                changed = True
+            except Exception:  # noqa: BLE001 - keep the last authoritative row
+                continue
+        if changed:
+            self.refresh()
+
     # -- helpers -----------------------------------------------------------
+
+    @staticmethod
+    def _trainer_notice_text(state: str, detail: str) -> str:
+        if state == "MOCK":
+            return f"MOCK trainer: {detail}"
+        if state == "UNAVAILABLE":
+            return f"Trainer UNAVAILABLE: {detail}"
+        return "Trainer connected; submitted runs are executed by the configured transport."
+
+    def _apply_action_availability(self) -> None:
+        """Disable pipeline mutations the remote API does not expose."""
+        if self._vm.supports_pipeline_actions:
+            return
+        for button in (
+            self._btn_review_privacy,
+            self._btn_review_quality,
+            self._btn_exclude,
+            self._btn_redact,
+            self._btn_build_dataset,
+            self._btn_submit_training,
+            self._btn_evaluate,
+            self._btn_promote,
+        ):
+            button.setEnabled(False)
+
+    def _dataset_for_run(self, run):
+        return next(
+            (dataset for dataset in self._vm.datasets() if dataset.dataset_id == run.dataset_id),
+            None,
+        )
+
+    @staticmethod
+    def _split_count(dataset: object, split: str) -> int:
+        ids = getattr(dataset, f"{split}_ids", None)
+        if ids is not None:
+            return len(ids)
+        return int(getattr(dataset, f"{split}_count", 0) or 0)
+
+    def _evaluation_for_promotion(self, candidate_profile_id: str):
+        passed = [
+            evaluation
+            for evaluation in self._vm.evaluations()
+            if evaluation.candidate_profile_id == candidate_profile_id and evaluation.passed
+        ]
+        return passed[-1] if passed else None
 
     def _fill(self, list_widget: QListWidget, rows: list[str]) -> None:
         list_widget.clear()
@@ -177,6 +278,13 @@ class ExperienceLearningPage(QWidget):
     # -- refresh ------------------------------------------------------------
 
     def refresh(self) -> None:
+        trainer_state, trainer_detail = self._vm.trainer_state
+        self._trainer_state = trainer_state
+        self._trainer_notice.setText(self._trainer_notice_text(trainer_state, trainer_detail))
+        self._btn_submit_training.setEnabled(
+            trainer_state != "UNAVAILABLE" and self._vm.supports_pipeline_actions
+        )
+
         experiences = self._vm.experiences()
         rows = []
         for exp in experiences:
@@ -192,7 +300,8 @@ class ExperienceLearningPage(QWidget):
         datasets = self._vm.datasets()
         rows = [
             f"{ds.dataset_id[:8]}  v{ds.version}"
-            f"  train={len(ds.train_ids)}  eval={len(ds.eval_ids)}"
+            f"  train={self._split_count(ds, 'train')}"
+            f"  eval={self._split_count(ds, 'eval')}"
             f"  checksum={ds.checksum[:8]}"
             for ds in datasets
         ]
@@ -446,6 +555,50 @@ class ExperienceLearningPage(QWidget):
         except Exception as e:
             self._show_info("Error", f"Failed to submit training: {e}")
 
+    def _selected_run(self):
+        selected = self._runs_list.currentItem()
+        if not selected:
+            return None
+        run_id = selected.text().split()[0]
+        return next(
+            (run for run in self._vm.runs() if run.run_id == run_id or run.run_id[:8] == run_id),
+            None,
+        )
+
+    def _on_refresh_run(self) -> None:
+        run = self._selected_run()
+        if run is None:
+            self._show_info("No selection", "Please select a training run to refresh.")
+            return
+        try:
+            result = self._vm.refresh_run(run.run_id)
+            detail = f"Run {result['run_id'][:8]}… status: {result['status']}"
+            if result["output_path"]:
+                detail += f"\nArtifact: {result['output_path']}"
+            if result["metrics"]:
+                detail += f"\nMetrics: {result['metrics']}"
+            if result["error"]:
+                detail += f"\nError: {result['error']}"
+            self._show_info("Run status", detail)
+            self.refresh()
+        except Exception as e:
+            self._show_info("Error", f"Failed to refresh run: {e}")
+
+    def _on_cancel_run(self) -> None:
+        run = self._selected_run()
+        if run is None:
+            self._show_info("No selection", "Please select a training run to cancel.")
+            return
+        try:
+            result = self._vm.cancel_run(run.run_id)
+            self._show_info(
+                "Run cancellation",
+                f"Run {result['run_id'][:8]}… status: {result['status']}",
+            )
+            self.refresh()
+        except Exception as e:
+            self._show_info("Error", f"Failed to cancel run: {e}")
+
     def _on_evaluate(self) -> None:
         selected = self._runs_list.currentItem()
         if not selected:
@@ -471,20 +624,29 @@ class ExperienceLearningPage(QWidget):
             self._show_info("Error", "Accuracy must be a number between 0.0 and 1.0.")
             return
 
+        dataset = self._dataset_for_run(run)
+        if dataset is None:
+            self._show_info(
+                "Dataset missing",
+                f"The dataset for run {run.run_id[:8]}… is no longer registered.",
+            )
+            return
+
         try:
             result = self._vm.evaluate_candidate(
                 candidate_profile_id=run.run_id,
                 metrics={
                     "accuracy": acc_float,
                     "held_out": True,
-                    "dataset_id": run.dataset_version,
-                    "eval_dataset_checksum": run.dataset_version,
-                    "eval_examples": 1,
+                    "dataset_id": dataset.dataset_id,
+                    "eval_dataset_checksum": dataset.checksum,
+                    "eval_examples": len(dataset.eval_ids),
                 },
             )
             self._show_info(
                 "Evaluation result", f"Passed: {result['passed']}, details: {result['details']}"
             )
+            self.refresh()
         except Exception as e:
             self._show_info("Error", f"Failed to evaluate: {e}")
 
@@ -526,10 +688,17 @@ class ExperienceLearningPage(QWidget):
         msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         msg.setDefaultButton(QMessageBox.StandardButton.Yes)
         if msg.exec() == QMessageBox.StandardButton.Yes:
+            evaluation = self._evaluation_for_promotion(promo.candidate_profile_id)
+            if evaluation is None:
+                self._show_info(
+                    "No passing evaluation",
+                    "This candidate has no passed held-out evaluation to promote.",
+                )
+                return
             try:
                 result = self._vm.promote_candidate(
-                    candidate_profile_id=promo.candidate_profile_id,
-                    evaluation_id="",  # Will use the associated evaluation
+                    promo.candidate_profile_id,
+                    evaluation=evaluation,
                     approved=True,
                     approver="user",
                 )
@@ -558,3 +727,20 @@ class ExperienceLearningPage(QWidget):
         if result == QMessageBox.StandardButton.Ok:
             return (text_edit.text(), True)
         return ("", False)
+
+    # -- test helpers -----------------------------------------------------
+
+    def trainer_notice_text(self) -> str:
+        return self._trainer_notice.text()
+
+    def remote_notice_text(self) -> str:
+        return self._remote_notice.text() if not self._remote_notice.isHidden() else ""
+
+    def submit_training_button(self) -> QPushButton:
+        return self._btn_submit_training
+
+    def refresh_run_button(self) -> QPushButton:
+        return self._btn_refresh_run
+
+    def cancel_run_button(self) -> QPushButton:
+        return self._btn_cancel_run

@@ -22,6 +22,14 @@ diagnostics/
 # Generated evidence artifacts
 artifacts/
 
+# Local run dumps, backups and scratch scripts (never source)
+*.bak
+/*.txt
+/*_report.json
+/debug_*.py
+/_shakeout_*.py
+/analyze_gaming.py
+
 # Editors and OS noise
 .vscode/
 .idea/

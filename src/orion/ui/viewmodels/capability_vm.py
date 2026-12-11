@@ -64,7 +64,13 @@ class CapabilityMatrixViewModel:
         rows.append(CapabilityRow("Model runtime", model_status, model_detail))
 
         planner = getattr(getattr(s, "agent", None), "planner", None)
-        if getattr(planner, "is_model_driven", False):
+        if getattr(planner, "is_mock", False):
+            rows.append(
+                CapabilityRow(
+                    "Planner", "MOCK", f"{type(planner).__name__}; deterministic, no model."
+                )
+            )
+        elif getattr(planner, "is_model_driven", False):
             rows.append(
                 CapabilityRow("Planner", "REAL", f"{type(planner).__name__} using the model host.")
             )
@@ -80,7 +86,9 @@ class CapabilityMatrixViewModel:
         memory = getattr(s, "memory_manager", None)
         rows.append(
             CapabilityRow(
-                "Memory", "REAL" if memory is not None else "UNAVAILABLE", "SQLite-backed store."
+                "Memory",
+                "REAL" if memory is not None else "UNAVAILABLE",
+                "SQLite-backed store." if memory is not None else "No memory manager.",
             )
         )
 
@@ -100,45 +108,82 @@ class CapabilityMatrixViewModel:
         else:
             stt = getattr(voice, "stt", None)
             tts = getattr(voice, "tts", None)
+            stt_mock = bool(getattr(stt, "is_mock", False))
+            tts_mock = bool(getattr(tts, "is_mock", False))
             stt_ok = bool(getattr(stt, "is_available", False))
             tts_ok = bool(getattr(tts, "is_available", False))
             rows.append(
                 CapabilityRow(
                     "Voice STT",
-                    "REAL" if stt_ok else "UNAVAILABLE",
-                    _stt_detail() if stt_ok else "No local STT runtime is importable.",
+                    "MOCK" if stt_mock else ("REAL" if stt_ok else "UNAVAILABLE"),
+                    (
+                        "Labelled mock provider; no audio is captured."
+                        if stt_mock
+                        else _stt_detail()
+                        if stt_ok
+                        else "No local STT runtime is importable."
+                    ),
                 )
             )
             rows.append(
                 CapabilityRow(
                     "Voice TTS",
-                    "REAL" if tts_ok else "UNAVAILABLE",
-                    "pyttsx3/SAPI adapter." if tts_ok else "TTS runtime unavailable.",
+                    "MOCK" if tts_mock else ("REAL" if tts_ok else "UNAVAILABLE"),
+                    (
+                        "Labelled mock provider; no audio is spoken."
+                        if tts_mock
+                        else getattr(tts, "engine_name", "pyttsx3/SAPI adapter.")
+                        if tts_ok
+                        else "TTS runtime unavailable."
+                    ),
                 )
             )
 
         delegation = getattr(s, "delegation_manager", None)
         provider = getattr(delegation, "provider", None)
-        rows.append(
-            CapabilityRow(
-                "Delegation",
-                "REAL" if getattr(provider, "is_available", False) else "UNAVAILABLE",
-                f"{type(provider).__name__}; local model transport."
-                if provider is not None
-                else "No provider.",
-            )
-        )
+        if provider is None:
+            delegation_status, delegation_detail = "UNAVAILABLE", "No provider."
+        elif getattr(provider, "is_mock", False):
+            delegation_status = "MOCK"
+            delegation_detail = "Labelled mock provider; returned work is not verified."
+        elif getattr(provider, "is_available", False):
+            delegation_status = "REAL"
+            delegation_detail = f"{type(provider).__name__}; local model transport."
+        else:
+            delegation_status = "UNAVAILABLE"
+            delegation_detail = f"{type(provider).__name__}; provider not available."
+        rows.append(CapabilityRow("Delegation", delegation_status, delegation_detail))
 
         gaming = getattr(s, "gaming_manager", None)
         session = getattr(gaming, "session", None)
         selected = str(getattr(session, "selected_window", "") or "")
-        rows.append(
-            CapabilityRow(
-                "Gaming",
-                "REAL" if selected else "UNAVAILABLE",
-                f"Selected window: {selected}" if selected else "No selected window.",
-            )
-        )
+        if session is None:
+            gaming_status, gaming_detail = "UNAVAILABLE", "No session adapter."
+        elif getattr(session, "is_mock", False):
+            gaming_status = "MOCK"
+            gaming_detail = "Labelled mock session; capture and input are simulated."
+        elif selected:
+            gaming_status = "REAL"
+            gaming_detail = f"Selected window: {selected}"
+        else:
+            gaming_status = "UNAVAILABLE"
+            gaming_detail = "No selected window."
+        rows.append(CapabilityRow("Gaming", gaming_status, gaming_detail))
+
+        learning = getattr(s, "learning_manager", None)
+        connector = getattr(learning, "connector", None)
+        if connector is None:
+            learning_status, learning_detail = "UNAVAILABLE", "No trainer connector."
+        elif getattr(connector, "is_mock", False):
+            learning_status = "MOCK"
+            learning_detail = "Mock trainer connector; runs and metrics are simulated."
+        elif getattr(connector, "is_available", False):
+            learning_status = "REAL"
+            learning_detail = f"{type(connector).__name__}; trainer transport configured."
+        else:
+            learning_status = "UNAVAILABLE"
+            learning_detail = "Trainer connector has no transport."
+        rows.append(CapabilityRow("Learning", learning_status, learning_detail))
 
         automation = getattr(s, "automation_service", None)
         rows.append(

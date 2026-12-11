@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS permission_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_permission_audit_timestamp
     ON permission_audit(timestamp);
+CREATE TABLE IF NOT EXISTS permission_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload TEXT NOT NULL
+);
 """
 
 
@@ -48,6 +52,7 @@ class PermissionState:
     grants: dict[str, PermissionGrant]
     approvals: dict[str, ApprovalRequest]
     audit: list[AuditRecord]
+    policy: dict[str, Any] | None = None
 
 
 class PermissionStore:
@@ -97,7 +102,34 @@ class PermissionStore:
                         "SELECT payload FROM permission_audit ORDER BY timestamp, audit_id"
                     )
                 ]
-                return PermissionState(grants=grants, approvals=approvals, audit=audit)
+                policy_row = conn.execute(
+                    "SELECT payload FROM permission_policy WHERE id = 1"
+                ).fetchone()
+                policy = json.loads(policy_row["payload"]) if policy_row is not None else None
+                return PermissionState(
+                    grants=grants, approvals=approvals, audit=audit, policy=policy
+                )
+            finally:
+                conn.close()
+
+    def save_policy(self, policy: dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO permission_policy (id, payload) VALUES (1, ?)",
+                    (json.dumps(policy),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def clear_policy(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM permission_policy WHERE id = 1")
+                conn.commit()
             finally:
                 conn.close()
 

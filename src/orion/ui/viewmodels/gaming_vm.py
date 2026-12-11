@@ -227,7 +227,10 @@ class GamingViewModel:
 
         delivered = _call(session, "delivered_actions")
         delivered_text = "not reported"
-        if isinstance(delivered, (list, tuple)):
+        delivered_count = _attr(session, "delivered_action_count")
+        if delivered_count is not None:
+            delivered_text = str(int(delivered_count))
+        elif isinstance(delivered, (list, tuple)):
             delivered_text = str(len(delivered))
         elif isinstance(delivered, str) and delivered.startswith("__error__:"):
             delivered_text = "unreadable"
@@ -261,18 +264,21 @@ class GamingViewModel:
             for item in records:
                 observations = _attr(item, "observations", ())
                 actions = _attr(item, "actions", ())
-                try:
-                    observation_count = len(observations)
-                    action_count = len(actions)
-                except TypeError:
-                    observation_count = 0
-                    action_count = 0
+                observation_count = _attr(item, "observation_count")
+                action_count = _attr(item, "action_count")
+                if observation_count is None or action_count is None:
+                    try:
+                        observation_count = len(observations)
+                        action_count = len(actions)
+                    except TypeError:
+                        observation_count = 0
+                        action_count = 0
                 rows.append(
                     GamingEpisodeRow(
                         episode_id=_text(_attr(item, "episode_id")),
                         reward=_number(_attr(item, "reward")),
-                        observations=observation_count,
-                        actions=action_count,
+                        observations=int(observation_count),
+                        actions=int(action_count),
                         success=_summary(_attr(item, "success_metrics")),
                     )
                 )

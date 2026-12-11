@@ -7,7 +7,6 @@ from pathlib import Path
 from orion.agent.planner import RulesPlanner
 from orion.agent.planner_model import ModelPlanner
 from orion.core.services import build_default_services
-from orion.learning.connector import MockTrainerConnector
 from orion.learning.connector_real import RealTrainerConnector
 
 
@@ -55,10 +54,12 @@ class _FakeHost:
         return ModelLoadState.UNLOADED
 
 
-def test_default_composition_keeps_labelled_mocks(tmp_path: Path) -> None:
+def test_default_composition_has_no_implicit_mock_trainer(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
     assert isinstance(services.agent.planner, RulesPlanner)
-    assert isinstance(services.learning_manager.connector, MockTrainerConnector)
+    assert services.learning_manager.connector is None
+    assert services.learning_manager.is_mock is False
+    assert services.learning_manager.trainer_available is False
     assert services.held_out_evaluator is None
 
 

@@ -28,6 +28,15 @@ def _make_agent() -> ResidentAgent:
     )
 
 
+def test_default_planner_is_real_and_not_mock() -> None:
+    from orion.agent.planner import RulesPlanner
+
+    agent = ResidentAgent()
+
+    assert isinstance(agent.planner, RulesPlanner)
+    assert agent.planner.is_mock is False
+
+
 def _approve(agent: ResidentAgent, task):
     """Explicitly review the persisted plan in execution-focused tests."""
     current = agent.task_manager.get_task(task.task_id)

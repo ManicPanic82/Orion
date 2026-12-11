@@ -1,9 +1,10 @@
 """The state seam between the presentation layer and whatever owns the truth.
 
-In Phase 1 the only implementation is :class:`orion.mock.state_provider.MockStateProvider`.
-Phase 2 replaces it with a client of Orion Core. The window depends on this
-protocol, not on the mock, so that replacement is a composition change rather than
-a UI rewrite.
+The shipped Workstation uses :class:`orion.ui.core_state_provider.CoreStateProvider`
+(embedded Core or remote loopback client). :class:`orion.mock.state_provider.MockStateProvider`
+remains an explicitly labelled, deterministic provider for tests and offline UI
+demos. The window depends on this protocol, not on either implementation, so
+replacing one with the other is a composition change rather than a UI rewrite.
 """
 
 from __future__ import annotations

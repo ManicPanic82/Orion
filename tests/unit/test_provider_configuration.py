@@ -21,6 +21,7 @@ from orion.config.providers import (
     ProviderConfigValidationError,
     ProviderDescriptor,
     ProviderMode,
+    WebProviderConfig,
 )
 from orion.core.services import build_default_services
 from orion.models.host_openai_compatible import OpenAICompatibleLocalModelHost
@@ -72,6 +73,7 @@ def test_default_is_mock_and_default_deny() -> None:
         "gaming",
         "automation",
         "filesystem",
+        "web",
         "llama_cpp",
     }
     assert raw["provider_mode"] == "mock"
@@ -332,3 +334,30 @@ def test_automation_factory_uses_provider_scope_and_default_deny(tmp_path: Path)
     )
     with pytest.raises(ValueError, match="invalid provider configuration"):
         automation_config_from_providers(invalid, permission_gateway=gateway)
+
+
+def test_web_domain_policy_round_trips_and_matches_subdomains() -> None:
+    config = ProviderConfiguration(
+        web=WebProviderConfig(
+            allowed_domains=("example.com",),
+            denied_domains=("evil.example.com",),
+        )
+    )
+    assert config.validate() == []
+    restored = ProviderConfiguration.from_dict(config.to_dict())
+    assert restored.web == config.web
+
+    policy = config.web
+    assert policy.permits("example.com") is True
+    assert policy.permits("docs.example.com") is True
+    assert policy.permits("evil.example.com") is False
+    assert policy.permits("example.org") is False
+
+
+def test_web_domain_policy_rejects_non_domain_entries() -> None:
+    raw = {
+        "schema_version": SCHEMA_VERSION,
+        "web": {"allowed_domains": ["https://example.com/path"]},
+    }
+    with pytest.raises(ProviderConfigValidationError, match="bare lowercase domain"):
+        ProviderConfiguration.from_dict(raw)

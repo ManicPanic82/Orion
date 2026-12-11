@@ -17,6 +17,7 @@ from orion.core.client import (
     CoreApiClient,
     CoreApiConfigError,
     CoreApiConflictError,
+    CoreApiError,
     CoreApiTransportError,
     CoreApiUnavailableError,
     CoreApiValidationError,
@@ -26,6 +27,12 @@ from orion.core.events import EventStream
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.service import OrionCore
 from orion.core.services import build_default_services
+from orion.delegation.manager import DelegationManager
+from orion.delegation.models import DelegationPayload
+from orion.delegation.provider import MockDelegationProvider
+from orion.experience.models import OutcomeClass, PrivacyState, QualityState
+from orion.learning.connector import MockTrainerConnector
+from orion.permissions.models import PermissionGrant
 from orion.state.models import StatusKind
 from orion.ui.core_state_provider import CoreStateProvider
 
@@ -174,6 +181,281 @@ def test_snapshot_is_authoritative_and_events_are_real(
     assert page.events[0].payload["task_id"] == "t-1"
     assert page.gap is False
     assert client.events(after=published.sequence).events == ()
+
+
+def test_snapshot_carries_the_enforced_autonomy_mode(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+
+    assert client.snapshot().autonomy == "supervised"
+
+    provider = CoreStateProvider(client=client)
+    provider.start()
+    try:
+        assert provider.autonomy_mode() == "supervised"
+    finally:
+        provider.stop()
+
+
+def test_permission_gateway_is_fully_available_remotely(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+    provider = CoreStateProvider(client=client)
+    gateway = provider.permission_gateway
+
+    state = client.permissions_state()
+    assert state["mode"] == "supervised"
+    assert state["paused"] is False
+    assert gateway.mode == "supervised"
+    assert gateway.paused is False
+
+    approval = core.services.permission_gateway.request_approval(
+        capability_id="fs.read_text_file", resource=str(Path.cwd() / "note.txt")
+    )
+    rows = gateway.list_approvals()
+    assert any(row.approval_id == approval.approval_id for row in rows)
+    assert client.audit_records(limit=10)
+
+    approved = gateway.approve(approval.approval_id)
+    assert approved.status.value == "approved"
+    with pytest.raises(CoreApiConflictError):
+        client.approve_permission(approval.approval_id)
+    with pytest.raises(CoreApiError) as missing:
+        client.approve_permission("does-not-exist")
+    assert missing.value.status == 404
+
+    granted = core.services.permission_gateway.add_grant(
+        PermissionGrant(capability_id="fs.read_text_file", action="read", resource="*")
+    )
+    assert any(item.grant_id == granted.grant_id for item in gateway.list_grants())
+    assert gateway.revoke_grant(granted.grant_id) is True
+    revoked = next(item for item in gateway.list_grants() if item.grant_id == granted.grant_id)
+    assert revoked.revoked is True
+    assert revoked.is_active() is False
+
+    from orion.ui.viewmodels.approvals_vm import ApprovalsViewModel
+
+    view_model = ApprovalsViewModel.from_provider(provider)
+    snapshot = view_model.snapshot()
+    assert snapshot.available is True
+    assert snapshot.mode == "supervised"
+    assert any(row.approval_id == approval.approval_id for row in snapshot.approvals)
+
+
+def test_permission_audit_query_is_bounded(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+
+    with pytest.raises(CoreApiValidationError):
+        client.audit_records(limit=0)
+    status, _payload = _raw(core, "/permissions/audit?limit=abc")
+    assert status == 400
+
+
+def test_autonomy_policy_round_trips_through_the_api(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+
+    assert client.permissions_state()["policy"] is None
+
+    updated = client.set_permissions_policy(
+        {"level": "limited", "max_task_budget": 9, "max_execution_duration_seconds": 120}
+    )
+    assert updated["policy"]["level"] == "limited"
+    assert updated["mode"] == "supervised"
+    assert updated["policy"]["display"].startswith("Autonomy Level")
+    assert core.services.task_manager.autonomy_policy.max_task_budget == 9
+
+    # The policy is durable, not just held in this client's Core memory.
+    assert _client(core).permissions_state()["policy"]["level"] == "limited"
+    assert "Limited (Level 2)" in _client(core).snapshot().autonomy_policy
+
+    with pytest.raises(CoreApiValidationError):
+        client.set_permissions_policy({"level": "banana"})
+
+
+def test_learning_state_and_run_lifecycle_are_available_remotely(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+
+    state = client.learning_state()
+    assert state["trainer_available"] is False
+    assert state["trainer_state"] == "UNAVAILABLE"
+    assert client.learning_datasets() == ()
+    assert client.learning_runs() == ()
+
+    # An explicitly injected mock trainer makes the pipeline exercisable.
+    core.services.learning_manager.connector = MockTrainerConnector()
+    recorder = core.services.experience_recorder
+    for index in range(2):
+        experience = recorder.capture_experience(
+            objective_id=f"objective-{index}",
+            task_id=f"task-{index}",
+            outcome=OutcomeClass.SUCCESS,
+        )
+        recorder.review_privacy(experience.experience_id, PrivacyState.APPROVED)
+        recorder.review_quality(experience.experience_id, QualityState.APPROVED)
+
+    dataset = core.services.learning_manager.build_dataset(recorder.list_experiences())
+    run = core.services.learning_manager.submit_training(dataset)
+
+    assert len(client.learning_experiences()) == 2
+    datasets = client.learning_datasets()
+    assert datasets[0]["dataset_id"] == dataset.dataset_id
+    assert datasets[0]["train_count"] == len(dataset.train_ids)
+    runs = client.learning_runs()
+    assert runs[0]["run_id"] == run.run_id
+
+    refreshed = client.learning_run(run.run_id)
+    assert refreshed["status"] == "completed"
+    cancelled = client.cancel_learning_run(run.run_id)
+    assert cancelled["status"] == "cancelled"
+
+    with pytest.raises(CoreApiError) as missing:
+        client.learning_run("does-not-exist")
+    assert missing.value.status == 404
+
+
+def test_voice_state_and_push_to_talk_are_available_remotely(make_core) -> None:
+    from orion.voice.manager import VoiceManager
+    from orion.voice.models import VoiceSettings
+    from orion.voice.providers import MockSTTProvider, MockTTSProvider
+
+    core = make_core()
+    client = _client(core)
+    submitted: list[str] = []
+    core.services.voice_manager = VoiceManager(
+        stt=MockSTTProvider(transcript="hello from voice"),
+        tts=MockTTSProvider(),
+        settings=VoiceSettings(mic_enabled=True, push_to_talk_enabled=True),
+        message_callback=submitted.append,
+    )
+
+    state = client.voice_state()
+    assert state["available"] is True
+    assert state["providers"]["stt"]["is_mock"] is True
+    assert state["providers"]["tts"]["is_mock"] is True
+    assert state["health"]["stt"] is True
+
+    started = client.voice_push_to_talk_start()
+    assert started["started"] is True
+    stopped = client.voice_push_to_talk_stop()
+    assert stopped["transcript"]["text"] == "hello from voice"
+
+    result = client.voice_submit_transcription(stopped["transcript"])
+    assert result["submitted"] is True
+    assert submitted == ["hello from voice"]
+
+    assert client.voice_stop_speaking()["stopped"] is True
+    with pytest.raises(CoreApiValidationError):
+        client.voice_submit_transcription({"text": ""})
+
+
+def test_delegation_state_and_lifecycle_are_available_remotely(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+    core.services.delegation_manager = DelegationManager(provider=MockDelegationProvider())
+
+    state = client.delegation_state()
+    assert state["available"] is True
+    assert state["provider"]["is_mock"] is True
+    assert state["task_count"] == 0
+    assert client.delegation_tasks() == ()
+
+    submitted = client.submit_delegation(
+        {
+            "objective": "summarise the repository",
+            "scope": "read",
+            "allowed_workspace": str(Path.cwd()),
+        }
+    )
+    task_id = submitted["task_id"]
+    assert submitted["status"] == "completed"
+    assert len(client.delegation_tasks()) == 1
+    assert client.delegation_task(task_id)["status"] == "completed"
+    assert client.verify_delegation_task(task_id)["verified"] is True
+    assert client.cancel_delegation_task(task_id)["status"] == "cancelled"
+
+    with pytest.raises(CoreApiError) as missing:
+        client.delegation_task("does-not-exist")
+    assert missing.value.status == 404
+
+
+def test_delegation_submission_is_permission_gated_remotely(make_core) -> None:
+    core = make_core()
+    client = _client(core)
+
+    # The default real provider inherits the Core gateway; supervised mode
+    # requires an approval for an external transfer instead of running it.
+    with pytest.raises(CoreApiError) as denied:
+        client.submit_delegation({"objective": "do work", "allowed_workspace": str(Path.cwd())})
+    assert denied.value.status == 409
+    assert denied.value.code == "delegation_permission_denied"
+
+    with pytest.raises(CoreApiValidationError):
+        client.submit_delegation({"objective": ""})
+
+
+def test_delegation_submission_consumes_an_approval_remotely(make_core) -> None:
+    from orion.delegation.provider_real import RealDelegationProvider
+
+    core = make_core()
+    client = _client(core)
+    gateway = core.services.permission_gateway
+    provider = RealDelegationProvider(
+        transport=lambda _request: {
+            "provider_task_id": "provider-1",
+            "status": "completed",
+            "result": {"summary": "ok"},
+            "artifacts": ["artifact.py"],
+        },
+        gateway=gateway,
+    )
+    core.services.delegation_manager = DelegationManager(provider=provider)
+    payload = DelegationPayload(objective="do work", allowed_workspace=str(Path.cwd()))
+    approval = provider.request_approval(payload)
+    gateway.approve(approval.approval_id)
+
+    task = client.submit_delegation(
+        {"objective": payload.objective, "allowed_workspace": payload.allowed_workspace},
+        approval_id=approval.approval_id,
+    )
+
+    assert task["status"] == "completed"
+    assert task["artifacts"] == ["artifact.py"]
+
+
+def test_gaming_state_and_episodes_are_available_remotely(make_core) -> None:
+    from orion.gaming.manager import GamingManager
+
+    core = make_core()
+    client = _client(core)
+    manager = GamingManager(selected_window="Test Game")
+    manager.start_capture()
+    manager.set_foreground("Test Game")
+    episode = manager.create_episode(task_id="task-1")
+    manager.finish_episode(episode.episode_id, {"win": True}, reward=1.5)
+    core.services.gaming_manager = manager
+
+    state = client.gaming_state()
+    assert state["selected_window"] == "Test Game"
+    assert state["foreground_window"] == "Test Game"
+    assert state["capture_state"] == "active"
+    assert state["actions_allowed"] is True
+    assert state["episode_count"] == 1
+
+    episodes = client.gaming_episodes()
+    assert episodes[0]["episode_id"] == episode.episode_id
+    assert episodes[0]["reward"] == 1.5
+    assert episodes[0]["success_metrics"] == {"win": True}
+
+    detail = client.gaming_episode(episode.episode_id)
+    assert detail["observation_count"] == 0
+    assert detail["action_count"] == 0
+
+    with pytest.raises(CoreApiError) as missing:
+        client.gaming_episode("does-not-exist")
+    assert missing.value.status == 404
 
 
 def test_event_pages_resume_from_cursor_without_duplicates(

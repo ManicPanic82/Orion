@@ -14,7 +14,7 @@ from orion.core.service import OrionCore
 from orion.core.services import build_default_services
 from orion.experience import ExperienceRecorder, OutcomeClass, PrivacyState, QualityState
 from orion.hardware import HardwareManager
-from orion.learning import LearningManager
+from orion.learning import LearningManager, MockTrainerConnector
 from orion.models import ModelProfile
 from orion.permissions import PermissionDecision, PermissionGrant
 from orion.tasks.models import TaskStep
@@ -72,7 +72,10 @@ def test_permissions_ux_flow_via_gateway(tmp_path: Path) -> None:
 def test_permissions_executor_flow_e2e(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
     executor = CapabilityExecutor(services.capability_registry, services.permission_gateway)
-    step = TaskStep(capability_id="write_file", input={"path": f"orion-e2e-{time.time_ns()}.txt", "content": "e2e"})
+    step = TaskStep(
+        capability_id="write_file",
+        input={"path": f"orion-e2e-{time.time_ns()}.txt", "content": "e2e"},
+    )
 
     # write_file is risk=HIGH and requires the files.write scope: denied by
     # default with no grants.
@@ -108,7 +111,7 @@ def test_learning_promotion_e2e() -> None:
         recorder.review_privacy(exp.experience_id, PrivacyState.APPROVED)
         recorder.review_quality(exp.experience_id, QualityState.APPROVED)
 
-    lm = LearningManager()
+    lm = LearningManager(connector=MockTrainerConnector())
     dataset = lm.build_dataset(recorder.list_experiences())
     run = lm.submit_training(dataset, base_model_revision="rev1")
     assert run.status.value == "completed"
@@ -134,9 +137,7 @@ def test_learning_promotion_e2e() -> None:
 def test_objective_flow_end_to_end(tmp_path: Path) -> None:
     from orion.models.host import MockModelHost
 
-    services = build_default_services(
-        db_path=tmp_path / "orion.db", model_host=MockModelHost()
-    )
+    services = build_default_services(db_path=tmp_path / "orion.db", model_host=MockModelHost())
     assert services.model_manager.is_ready is False  # before explicit load
 
     from orion.core.services import register_mock_model_profile

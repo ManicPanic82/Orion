@@ -153,10 +153,15 @@ def _read_endpoint_file(path: Path, label: str) -> str:
     return value
 
 
-def build_provider(args: argparse.Namespace) -> CoreStateProvider:
+def build_provider(args: argparse.Namespace, settings: Settings | None = None) -> CoreStateProvider:
     """Compose the UI state provider for the requested Core mode."""
     if args.core_mode == "embedded":
-        return CoreStateProvider()
+        trainer = settings.trainer if settings is not None else None
+        return CoreStateProvider(
+            unsloth_model=trainer.unsloth_model if trainer is not None else None,
+            unsloth_executable=trainer.unsloth_executable if trainer is not None else None,
+            unsloth_output_root=trainer.unsloth_output_root if trainer is not None else None,
+        )
     data_dir = app_data_dir()
     token_file = args.core_token_file or data_dir / "core.token"
     port_file = args.core_port_file or data_dir / "core.port"
@@ -231,7 +236,7 @@ def create_application(
     app = prepare_application(args)
     store, settings, _loaded = load_settings()
     startup = build_startup(store, settings)
-    window = create_main_window(store, settings, startup, provider=build_provider(args))
+    window = create_main_window(store, settings, startup, provider=build_provider(args, settings))
     return app, window, store, startup
 
 
@@ -247,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
 
     store, settings, _loaded = load_settings()
     startup = build_startup(store, settings)
-    window = create_main_window(store, settings, startup, provider=build_provider(args))
+    window = create_main_window(store, settings, startup, provider=build_provider(args, settings))
 
     def _restore_window() -> None:
         log.info("activation requested by another launch; restoring the window")

@@ -146,11 +146,16 @@ class RealTrainerConnector(TrainerConnector):
 
     @property
     def is_available(self) -> bool:
-        return self._transport is not None
+        if self._transport is None:
+            return False
+        return bool(getattr(self._transport, "is_available", True))
 
     @property
     def unavailable_reason(self) -> str:
-        return "no trainer transport callable is configured" if not self.is_available else ""
+        if self._transport is None:
+            return "no trainer transport callable is configured"
+        reason = str(getattr(self._transport, "unavailable_reason", "") or "")
+        return reason
 
     def _require_available(self, operation: str) -> None:
         if not self.is_available:

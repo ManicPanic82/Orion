@@ -131,6 +131,12 @@ class EventStream:
             if self._archive is not None:
                 self._archive.append(event)
             self._sequence = event.sequence
+            # The dedup set must not grow without bound: an id only matters
+            # while its event is still inside the resync window. Once the
+            # oldest event is evicted from history, a replay of it is already
+            # reported as a gap, so its id can be forgotten too.
+            if self._history.maxlen is not None and len(self._history) >= self._history.maxlen:
+                self._seen.discard(self._history[0].event_id)
             self._seen.add(resolved_id)
             self._history.append(event)
             listeners = list(self._listeners)

@@ -12,10 +12,11 @@ from typing import Any
 
 from orion.ui.viewmodels.service_lookup import gateway_from_provider
 
-__all__ = ["ApprovalRow", "ApprovalsSnapshot", "ApprovalsViewModel", "GrantRow"]
+__all__ = ["ApprovalRow", "ApprovalsSnapshot", "ApprovalsViewModel", "AuditRow", "GrantRow"]
 
 _PENDING = "pending"
 _APPROVED = "approved"
+_MAX_AUDIT_ROWS = 50
 
 
 def _text(value: Any) -> str:
@@ -100,6 +101,29 @@ class GrantRow:
 
 
 @dataclass(frozen=True, slots=True)
+class AuditRow:
+    """A single Permission Gateway audit record."""
+
+    audit_id: str
+    timestamp: str
+    actor: str
+    capability_id: str
+    action: str
+    resource: str
+    decision: str
+    rationale_code: str
+    outcome: str
+
+    def display(self) -> str:
+        stamp = self.timestamp[11:19] if len(self.timestamp) >= 19 else self.timestamp
+        return (
+            f"{stamp}  decision={self.decision or '-'}  outcome={self.outcome or '-'}\n"
+            f"  capability={self.capability_id or '(unknown)'}  action={self.action or '-'}\n"
+            f"  resource={self.resource or '-'}  rationale={self.rationale_code or '-'}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ApprovalsSnapshot:
     """What the page may render; ``error`` is surfaced verbatim, never hidden."""
 
@@ -108,6 +132,7 @@ class ApprovalsSnapshot:
     paused: bool
     approvals: tuple[ApprovalRow, ...]
     grants: tuple[GrantRow, ...]
+    audit: tuple[AuditRow, ...]
     audit_count: int
     error: str
 
@@ -139,6 +164,7 @@ class ApprovalsViewModel:
                 paused=False,
                 approvals=(),
                 grants=(),
+                audit=(),
                 audit_count=0,
                 error=("Permission Gateway is not connected. No approvals or grants are shown."),
             )
@@ -146,7 +172,8 @@ class ApprovalsViewModel:
             approvals = tuple(self._approval_row(item) for item in self._gateway.list_approvals())
             grants = tuple(self._grant_row(item) for item in self._gateway.list_grants())
             audit_reader = getattr(self._gateway, "audit_trail", None)
-            audit_count = len(audit_reader()) if callable(audit_reader) else 0
+            records = tuple(audit_reader()) if callable(audit_reader) else ()
+            audit = tuple(self._audit_row(item) for item in reversed(records[-_MAX_AUDIT_ROWS:]))
         except Exception as exc:
             # A failed read is shown as a failure, never as an empty healthy state.
             return ApprovalsSnapshot(
@@ -155,6 +182,7 @@ class ApprovalsViewModel:
                 paused=False,
                 approvals=(),
                 grants=(),
+                audit=(),
                 audit_count=0,
                 error=f"Permission state could not be read: {exc}",
             )
@@ -164,7 +192,8 @@ class ApprovalsViewModel:
             paused=bool(getattr(self._gateway, "paused", False)),
             approvals=approvals,
             grants=grants,
-            audit_count=audit_count,
+            audit=audit,
+            audit_count=len(records),
             error="",
         )
 
@@ -234,6 +263,20 @@ class ApprovalsViewModel:
             if callable(is_active)
             else not bool(getattr(item, "revoked", False)),
             expires_at=str(expires_at) if expires_at is not None else None,
+        )
+
+    @staticmethod
+    def _audit_row(item: Any) -> AuditRow:
+        return AuditRow(
+            audit_id=str(getattr(item, "audit_id", "")),
+            timestamp=str(getattr(item, "timestamp", "")),
+            actor=str(getattr(item, "actor", "")),
+            capability_id=str(getattr(item, "capability_id", "")),
+            action=str(getattr(item, "action", "")),
+            resource=str(getattr(item, "resource", "")),
+            decision=str(getattr(item, "decision", "")),
+            rationale_code=str(getattr(item, "rationale_code", "")),
+            outcome=str(getattr(item, "outcome", "")),
         )
 
     def _action(self, past: str, verb: str, target_id: str, call: Any) -> str:

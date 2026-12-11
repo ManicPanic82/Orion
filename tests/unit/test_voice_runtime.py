@@ -269,3 +269,25 @@ def test_tts_uninitialises_com_even_when_the_engine_fails(
     with pytest.raises(RuntimeError):
         voice._speak_with_pyttsx3("hello", threading.Event())
     assert calls == ["init", "uninit"]
+
+
+def test_module_presence_check_does_not_import_heavy_runtimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    imported: list[str] = []
+    real_import = builtins.__import__
+
+    def spy(name, *args, **kwargs):
+        if name == "definitely_not_a_real_module":
+            imported.append(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", spy)
+    monkeypatch.setattr(voice.importlib.util, "find_spec", lambda _name: object())
+
+    # Presence alone is answered from the spec: importing faster-whisper pulls
+    # CTranslate2 and its native libraries, which dominated cold startup.
+    assert voice._module_imports("definitely_not_a_real_module") is True
+    assert imported == []

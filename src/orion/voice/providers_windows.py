@@ -14,14 +14,20 @@ misreported as a working STT engine.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import math
 import os
+import queue
+import re
 import threading
 import wave
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+from orion.config.paths import app_data_dir
 from orion.voice.models import Transcription
 from orion.voice.providers_real import (
     RealSTTProvider,
@@ -31,8 +37,11 @@ from orion.voice.providers_real import (
 )
 
 __all__ = [
+    "SoundDeviceMicCapture",
     "create_stt_provider",
     "create_tts_provider",
+    "kokoro_available",
+    "kokoro_model_paths",
     "stt_runtime_name",
     "whisper_available",
 ]
@@ -40,7 +49,18 @@ __all__ = [
 _MODEL_ENV = "ORION_WHISPER_MODEL"
 _DEVICE_ENV = "ORION_WHISPER_DEVICE"
 _COMPUTE_ENV = "ORION_WHISPER_COMPUTE_TYPE"
+_KOKORO_MODEL_ENV = "ORION_KOKORO_MODEL"
+_KOKORO_VOICES_ENV = "ORION_KOKORO_VOICES"
+_TTS_VOICE_ENV = "ORION_TTS_VOICE"
+_TTS_SPEED_ENV = "ORION_TTS_SPEED"
 _DEFAULT_MODEL = "tiny.en"
+_DEFAULT_KOKORO_MODEL = "kokoro-v1.0.onnx"
+_DEFAULT_KOKORO_VOICES = "voices-v1.0.bin"
+_DEFAULT_TTS_VOICE = "af_sarah"
+_DEFAULT_TTS_SPEED = 1.0
+# The i7-6700K has no VNNI instructions: the int8 Kokoro export measured ~3.7x
+# slower than realtime, while the fp32 export measured ~0.4x (faster than
+# realtime). Default to fp32 and let a faster CPU opt into int8 by path.
 _CAPTURE_RATE = 16_000
 # int16 peak below ~0.3% of full scale is treated as silence, so the model is
 # never asked to invent words for an empty push-to-talk press.
@@ -50,23 +70,30 @@ _runtime_lock = threading.Lock()
 _runtime_name: str | None = None
 _model_lock = threading.Lock()
 _model_cache: dict[tuple[str, str, str], Any] = {}
+_tts_lock = threading.Lock()
+_kokoro_cache: dict[tuple[str, str], Any] = {}
+_kokoro_voice_cache: dict[str, tuple[str, ...]] = {}
 
 
 def _module_imports(name: str) -> bool:
-    if importlib.util.find_spec(name) is None:
-        return False
-    try:
-        __import__(name)
-    except Exception:
-        return False
-    return True
+    """Return whether ``name`` is importable, without importing it.
+
+    Importing heavy native stacks (faster-whisper pulls CTranslate2 and its
+    CUDA libraries) can burn minutes of CPU on a cold start, so presence is
+    answered from the import spec. Attribute inspection happens only where a
+    module is actually used.
+    """
+    return importlib.util.find_spec(name) is not None
 
 
 def _legacy_whisper_supported() -> bool:
     """True only for OpenAI Whisper, never the unrelated database package."""
     if not _module_imports("whisper"):
         return False
-    import whisper
+    try:
+        import whisper
+    except Exception:
+        return False
 
     return callable(getattr(whisper, "load_model", None))
 
@@ -281,11 +308,352 @@ def _pyttsx3_health() -> bool:
     return importlib.util.find_spec("pyttsx3") is not None
 
 
+def kokoro_model_paths() -> tuple[Path, Path]:
+    """Resolve the Kokoro ONNX model and voices archive.
+
+    Precedence: explicit ``ORION_KOKORO_MODEL`` / ``ORION_KOKORO_VOICES`` paths,
+    then ``<data-dir>\\models\\tts``. Model weights are never stored in the repo.
+    """
+    base = app_data_dir() / "models" / "tts"
+    model = Path(os.environ.get(_KOKORO_MODEL_ENV, "").strip() or base / _DEFAULT_KOKORO_MODEL)
+    voices = Path(os.environ.get(_KOKORO_VOICES_ENV, "").strip() or base / _DEFAULT_KOKORO_VOICES)
+    return model.expanduser(), voices.expanduser()
+
+
+def kokoro_available() -> bool:
+    """True when the package, model weights, voices and audio output exist."""
+    if not _module_imports("kokoro_onnx") or not _module_imports("sounddevice"):
+        return False
+    model, voices = kokoro_model_paths()
+    return model.is_file() and voices.is_file()
+
+
+def _kokoro_engine(model: Path, voices: Path) -> Any:
+    key = (str(model), str(voices))
+    with _tts_lock:
+        engine = _kokoro_cache.get(key)
+        if engine is None:
+            from kokoro_onnx import Kokoro
+
+            engine = Kokoro(str(model), str(voices))
+            _kokoro_cache[key] = engine
+        return engine
+
+
+def _play_samples(samples: Any, sample_rate: int, stop_event: threading.Event) -> None:
+    """Play float samples in short blocks so an interrupt lands within ~100 ms."""
+    import numpy as np
+    import sounddevice as sd
+
+    audio = np.asarray(samples, dtype="float32").reshape(-1)
+    block = max(1, int(sample_rate * 0.1))
+    with sd.OutputStream(samplerate=int(sample_rate), channels=1, dtype="float32") as stream:
+        for start in range(0, len(audio), block):
+            if stop_event.is_set():
+                return
+            stream.write(audio[start : start + block])
+
+
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?…])\s+|\n+")
+# Short chunks get audio playing sooner; the synthesis lookahead keeps playback
+# continuous, so the cost of a smaller chunk is negligible.
+_MAX_SENTENCE_CHARS = 160
+
+
+def split_sentences(text: str, *, max_chars: int = _MAX_SENTENCE_CHARS) -> list[str]:
+    """Split text into speakable chunks bounded by sentence and length."""
+    normalized = " ".join(str(text or "").split())
+    chunks: list[str] = []
+    for part in _SENTENCE_BOUNDARY.split(normalized):
+        part = part.strip()
+        while len(part) > max_chars:
+            window = part[:max_chars]
+            cut = max(window.rfind(", "), window.rfind("; "), window.rfind(": "))
+            if cut > max_chars // 3:
+                cut += 1  # keep the clause punctuation with its chunk
+            else:
+                cut = window.rfind(" ")
+            if cut <= 0:
+                cut = max_chars
+            chunks.append(part[:cut].strip())
+            part = part[cut:].strip()
+        if part:
+            chunks.append(part)
+    return chunks
+
+
+class KokoroTTS:
+    """Kokoro neural TTS with pipelined sentence-by-sentence playback.
+
+    A bounded producer thread synthesises the next sentence while the current
+    one plays, so gaps between sentences are hidden after the first. The stop
+    event aborts both synthesis queueing and playback within ~100 ms.
+    """
+
+    def __init__(
+        self,
+        *,
+        voice: str | None = None,
+        speed: float | None = None,
+        engine_factory: Callable[[Path, Path], Any] | None = None,
+        player: Callable[[Any, int, threading.Event], None] | None = None,
+    ) -> None:
+        self._voice = voice or os.environ.get(_TTS_VOICE_ENV, "").strip() or _DEFAULT_TTS_VOICE
+        if speed is None:
+            try:
+                speed = float(os.environ.get(_TTS_SPEED_ENV, "").strip() or _DEFAULT_TTS_SPEED)
+            except ValueError:
+                speed = _DEFAULT_TTS_SPEED
+        self._speed = float(speed)
+        self._engine_factory = engine_factory or _kokoro_engine
+        self._player = player or _play_samples
+        self._lock = threading.Lock()
+
+    @property
+    def voice(self) -> str:
+        with self._lock:
+            return self._voice
+
+    def set_voice(self, voice: str) -> None:
+        name = str(voice or "").strip()
+        if not name:
+            return
+        with self._lock:
+            self._voice = name
+
+    @property
+    def speed(self) -> float:
+        with self._lock:
+            return self._speed
+
+    def set_speed(self, speed: float) -> None:
+        try:
+            value = float(speed)
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            self._speed = max(0.5, min(value, 2.0))
+
+    def available_voices(self) -> tuple[str, ...]:
+        """Voice names from the voices archive, without loading the model."""
+        _model, voices = kokoro_model_paths()
+        key = str(voices)
+        with self._lock:
+            cached = _kokoro_voice_cache.get(key)
+        if cached is not None:
+            return cached
+        if not voices.is_file():
+            return ()
+        import numpy as np
+
+        archive = np.load(voices, allow_pickle=False)
+        try:
+            names = tuple(sorted(str(name) for name in archive.files))
+        finally:
+            close = getattr(archive, "close", None)
+            if callable(close):
+                close()
+        with self._lock:
+            _kokoro_voice_cache[key] = names
+        return names
+
+    def speak(self, text: str, stop_event: threading.Event) -> None:
+        sentences = split_sentences(text)
+        if not sentences:
+            return
+        with self._lock:
+            voice, speed = self._voice, self._speed
+        engine = self._engine_factory(*kokoro_model_paths())
+        queue_: queue.Queue[Any] = queue.Queue(maxsize=2)
+        abort = threading.Event()
+        errors: list[BaseException] = []
+        sentinel = object()
+
+        def produce() -> None:
+            try:
+                for sentence in sentences:
+                    if stop_event.is_set() or abort.is_set():
+                        return
+                    samples, rate = engine.create(sentence, voice=voice, speed=speed, lang="en-us")
+                    while not stop_event.is_set() and not abort.is_set():
+                        try:
+                            queue_.put((samples, rate), timeout=0.1)
+                            break
+                        except queue.Full:
+                            continue
+            except BaseException as exc:  # propagate through the consumer
+                errors.append(exc)
+            finally:
+                while not abort.is_set():
+                    try:
+                        queue_.put(sentinel, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+
+        worker = threading.Thread(target=produce, name="orion-kokoro-synth", daemon=True)
+        worker.start()
+        try:
+            while not stop_event.is_set():
+                try:
+                    item = queue_.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if item is sentinel:
+                    break
+                samples, rate = item
+                self._player(samples, rate, stop_event)
+        finally:
+            abort.set()
+            worker.join(timeout=10.0)
+        if errors and not stop_event.is_set():
+            raise errors[0]
+
+
+def _stop_kokoro() -> None:
+    # Playback checks the provider's stop event between 100 ms blocks, so the
+    # interrupt is bounded without touching a stream owned by another thread.
+    return None
+
+
+def _kokoro_health() -> bool:
+    return kokoro_available()
+
+
 def create_tts_provider() -> RealTTSProvider:
-    """Build a real local TTS provider using pyttsx3."""
-    return RealTTSProvider(
+    """Build the best available local TTS provider.
+
+    Kokoro neural TTS is used when its package, weights and audio output are
+    present; otherwise the provider falls back to Windows SAPI (pyttsx3). The
+    fallback is a real provider, not a mock, and is labelled by ``engine_name``.
+    """
+    if kokoro_available():
+        kokoro = KokoroTTS()
+        provider = RealTTSProvider(
+            speak_fn=kokoro.speak,
+            stop_fn=_stop_kokoro,
+            health_fn=_kokoro_health,
+            required_modules=("kokoro_onnx", "sounddevice"),
+            voice_setter=kokoro.set_voice,
+            voice_lister=kokoro.available_voices,
+            speed_setter=kokoro.set_speed,
+        )
+        provider.engine_name = "Kokoro neural TTS"
+        return provider
+    provider = RealTTSProvider(
         speak_fn=_speak_with_pyttsx3,
         stop_fn=_stop_pyttsx3,
         health_fn=_pyttsx3_health,
         required_modules=("pyttsx3",),
     )
+    provider.engine_name = "Windows SAPI (pyttsx3)"
+    return provider
+
+
+class SoundDeviceMicCapture:
+    """Bounded 16 kHz mono int16 microphone capture via ``sounddevice``.
+
+    Energy-based endpointing runs on the audio callback; when speech stops it
+    invokes the registered callback on a separate short-lived thread, so the
+    audio thread never blocks on transcription or stream shutdown.
+    """
+
+    def __init__(self, *, samplerate: int = _CAPTURE_RATE) -> None:
+        self._samplerate = int(samplerate)
+        self._stream: Any = None
+        self._frames: list[bytes] = []
+        self._lock = threading.Lock()
+        self._speech_end_callback: Callable[[], None] | None = None
+        self._detector: Any = None
+        self._end_requested = threading.Event()
+
+    def set_speech_end_callback(self, callback: Callable[[], None] | None) -> None:
+        self._speech_end_callback = callback
+
+    def _request_speech_end(self) -> None:
+        if self._end_requested.is_set():
+            return
+        self._end_requested.set()
+        callback = self._speech_end_callback
+        if callback is None:
+            return
+        threading.Thread(target=callback, name="orion-vad-endpoint", daemon=True).start()
+
+    @staticmethod
+    def is_available() -> bool:
+        if importlib.util.find_spec("sounddevice") is None:
+            return False
+        try:
+            import sounddevice as sd
+
+            device = sd.query_devices(kind="input")
+            return bool(device and int(device.get("max_input_channels", 0)) > 0)
+        except Exception:
+            return False
+
+    def start(self) -> None:
+        if importlib.util.find_spec("sounddevice") is None:
+            raise VoiceProviderUnavailableError(
+                "microphone capture requires sounddevice",
+                reason="sounddevice is not installed",
+                missing_modules=("sounddevice",),
+            )
+        import sounddevice as sd
+
+        from orion.voice.vad import SilenceDetector
+
+        with self._lock:
+            if self._stream is not None:
+                return
+            self._frames.clear()
+            self._end_requested.clear()
+            self._detector = SilenceDetector(sample_rate=self._samplerate)
+
+            def _callback(indata: Any, _frames: int, _time: Any, _status: Any) -> None:
+                chunk = bytes(indata)
+                with self._lock:
+                    self._frames.append(chunk)
+                    detector = self._detector
+                if detector is not None and detector.feed(chunk):
+                    self._request_speech_end()
+
+            stream = None
+            try:
+                stream = sd.RawInputStream(
+                    samplerate=self._samplerate,
+                    channels=1,
+                    dtype="int16",
+                    callback=_callback,
+                )
+                stream.start()
+            except Exception as exc:
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+                raise VoiceProviderUnavailableError(
+                    "microphone input device could not be opened",
+                    reason=str(exc),
+                ) from exc
+            self._stream = stream
+
+    def stop(self) -> bytes:
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+            self._detector = None
+            raw = b"".join(self._frames)
+            self._frames.clear()
+        if stream is not None:
+            try:
+                stream.stop()
+            finally:
+                stream.close()
+        if not raw:
+            return b""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(self._samplerate)
+            wf.writeframes(raw)
+        return buf.getvalue()

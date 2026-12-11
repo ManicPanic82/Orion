@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from orion.capabilities.validation import schema_problems
+
 
 class RiskLevel(StrEnum):
     LOW = "low"
@@ -88,6 +90,13 @@ class Capability:
             raise ValueError(
                 "side-effecting capabilities must declare resource_fields or explicit ['*']"
             )
+        for label, schema in (
+            ("input_schema", self.input_schema),
+            ("output_schema", self.output_schema),
+        ):
+            problems = schema_problems(schema)
+            if problems:
+                raise ValueError(f"{label}: " + "; ".join(problems))
 
     def as_dict(self) -> dict[str, Any]:
         return {

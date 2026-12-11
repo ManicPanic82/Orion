@@ -74,6 +74,37 @@ def test_core_state_provider_rejects_empty_command(tmp_path: Path) -> None:
     assert result.simulated is False
 
 
+def test_core_state_provider_reports_the_gateway_autonomy_mode(tmp_path: Path) -> None:
+    from orion.autonomy import AutonomyLevel, configure_policy
+    from orion.permissions.models import AutonomyMode
+
+    provider = CoreStateProvider(
+        core=OrionCore(
+            services=build_default_services(
+                db_path=tmp_path / "orion.db", autonomy=AutonomyMode.RESTRICTED
+            )
+        )
+    )
+    assert provider.autonomy_mode() == "restricted"
+    assert provider.autonomy_policy_display() == ""
+
+    default = CoreStateProvider(
+        core=OrionCore(services=build_default_services(db_path=tmp_path / "default.db"))
+    )
+    assert default.autonomy_mode() == "supervised"
+
+    policy = CoreStateProvider(
+        core=OrionCore(
+            services=build_default_services(
+                db_path=tmp_path / "policy.db",
+                autonomy_policy=configure_policy(level=AutonomyLevel.LIMITED),
+            )
+        )
+    )
+    assert policy.autonomy_mode() == "supervised"
+    assert "Limited (Level 2)" in policy.autonomy_policy_display()
+
+
 # -- push events -----------------------------------------------------------
 
 

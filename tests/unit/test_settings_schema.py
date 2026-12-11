@@ -28,6 +28,59 @@ def test_default_document_has_expected_shape() -> None:
     assert payload["console"]["min_severity"] == Severity.INFO.value
     assert payload["startup"] == {"enabled": False, "prompted": False}
     assert payload["ui"] == {"tray_notice_shown": False}
+    assert payload["voice"] == {
+        "tts_voice": "af_sarah",
+        "push_to_talk_hotkey": "",
+        "tts_speed": 1.0,
+    }
+    assert payload["trainer"] == {
+        "unsloth_model": "",
+        "unsloth_executable": "",
+        "unsloth_output_root": "",
+    }
+
+
+def test_trainer_preferences_round_trip_and_reject_invalid_values() -> None:
+    settings = Settings()
+    settings.trainer.unsloth_model = "unsloth/Qwen2.5-0.5B-Instruct"
+    settings.trainer.unsloth_executable = r"C:\Unsloth\unsloth.exe"
+    settings.trainer.unsloth_output_root = r"C:\OrionTraining\runs"
+
+    restored, problems = Settings.from_dict(settings.to_dict())
+    assert problems == []
+    assert restored.trainer == settings.trainer
+
+    fallback, problems = Settings.from_dict(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "trainer": {
+                "unsloth_model": 7,
+                "unsloth_executable": "x" * 1025,
+            },
+        }
+    )
+    assert fallback.trainer.unsloth_model == ""
+    assert fallback.trainer.unsloth_executable == ""
+    assert any("trainer.unsloth_model" in problem for problem in problems)
+    assert any("trainer.unsloth_executable" in problem for problem in problems)
+
+
+def test_voice_preference_round_trips_and_rejects_invalid_values() -> None:
+    settings = Settings()
+    settings.voice.tts_voice = "am_adam"
+    settings.voice.push_to_talk_hotkey = "ctrl+shift+space"
+    settings.voice.tts_speed = 1.25
+    restored, problems = Settings.from_dict(settings.to_dict())
+    assert problems == []
+    assert restored.voice.tts_voice == "am_adam"
+    assert restored.voice.push_to_talk_hotkey == "ctrl+shift+space"
+    assert restored.voice.tts_speed == 1.25
+
+    fallback, problems = Settings.from_dict(
+        {"schema_version": SCHEMA_VERSION, "voice": {"tts_voice": ""}}
+    )
+    assert fallback.voice.tts_voice == "af_sarah"
+    assert any("voice.tts_voice" in problem for problem in problems)
 
 
 def test_enum_values_are_persisted_as_plain_strings() -> None:

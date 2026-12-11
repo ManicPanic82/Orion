@@ -194,6 +194,27 @@ class RealDelegationProvider(DelegationProvider):
 
     # -- permission inheritance ------------------------------------------
 
+    def request_approval(
+        self, payload: DelegationPayload, *, parent_task_id: str | None = None
+    ) -> Any:
+        """Create the gateway approval that a later submit can consume.
+
+        The binding mirrors :meth:`_authorise` exactly: same capability,
+        action, resource, scope, task id and argument hash.
+        """
+        if self._gateway is None:
+            raise DelegationUnavailableError(
+                "delegation approval unavailable: permission gateway is not configured"
+            )
+        return self._gateway.request_approval(
+            capability_id=self._capability_id,
+            action="submit",
+            resource=payload.allowed_workspace,
+            scope=payload.scope,
+            task_id=parent_task_id,
+            args=payload.as_dict(),
+        )
+
     def _authorise(
         self,
         payload: DelegationPayload,

@@ -25,6 +25,14 @@ def test_every_destination_has_a_page_and_a_nav_button(window: MainWindow) -> No
         assert window.nav_button(destination.id).isEnabled()
 
 
+def test_pages_are_constructed_only_on_first_navigation(window: MainWindow) -> None:
+    assert window.built_page_ids() == ("command_centre",)
+
+    window.show_page("projects")
+
+    assert set(window.built_page_ids()) == {"command_centre", "projects"}
+
+
 def test_command_centre_and_settings_are_implemented_others_are_planned(
     window: MainWindow,
 ) -> None:
@@ -93,6 +101,45 @@ def test_window_title_and_mock_status_bar(window: MainWindow) -> None:
     assert status_badges
 
 
+def test_mock_markers_are_visible_for_a_mock_provider(window: MainWindow) -> None:
+    assert window.findChild(MockBadge, "NavMockBadge").isHidden() is False
+    assert window.findChild(MockBadge, "StatusBarMockBadge").isHidden() is False
+
+
+def test_mock_markers_are_hidden_for_a_real_provider(store: SettingsStore) -> None:
+    from orion.state.models import (
+        AppSnapshot,
+        CommandResult,
+        ComponentStatus,
+        StatusKind,
+    )
+
+    class RealProvider:
+        is_mock = False
+        mode = "embedded"
+
+        def snapshot(self) -> AppSnapshot:
+            status = ComponentStatus(
+                component_id="test",
+                label="Real",
+                kind=StatusKind.OPERATIONAL,
+                detail="Real provider for a widget test.",
+            )
+            return AppSnapshot(status, status, (), (), False)
+
+        def submit_command(self, text: str, request_id: str) -> CommandResult:
+            return CommandResult(request_id, True, False, f"Accepted {text}")
+
+    window = MainWindow(store, Settings(), provider=RealProvider(), tray_available=lambda: False)
+
+    assert window.findChild(MockBadge, "NavMockBadge").isHidden() is True
+    assert window.findChild(MockBadge, "StatusBarMockBadge").isHidden() is True
+    command_centre = window.page("command_centre")
+    command_centre.refresh()
+    assert command_centre.mock_badge_visible() is False
+    window.close()
+
+
 def test_console_starts_expanded_and_can_collapse(window: MainWindow, store: SettingsStore) -> None:
     panel = window.console_panel
     assert panel.is_expanded() is True
@@ -122,9 +169,7 @@ def test_console_renders_seeded_events(window: MainWindow) -> None:
     assert isinstance(text, str)
 
 
-def test_composer_submission_creates_a_labelled_simulated_task(
-    qtbot, window: MainWindow
-) -> None:
+def test_composer_submission_creates_a_labelled_simulated_task(qtbot, window: MainWindow) -> None:
     page = window.page("command_centre")
     assert isinstance(page, CommandCentrePage)
 

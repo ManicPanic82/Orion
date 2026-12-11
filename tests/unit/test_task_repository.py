@@ -38,6 +38,7 @@ def test_sqlite_repository_delete(tmp_path: Path) -> None:
     repo.delete(task.task_id)
     assert tm.list_tasks() == []
 
+
 def test_request_id_deduplication_survives_restart(tmp_path: Path) -> None:
     db = tmp_path / "tasks.db"
     first_manager = TaskManager(repository=SQLiteTaskRepository(db))
@@ -56,3 +57,54 @@ def test_request_id_deduplication_survives_restart(tmp_path: Path) -> None:
     assert duplicate.task_id == original.task_id
     assert duplicate.title == "original"
     assert len(restarted_manager.list_tasks()) == 1
+
+
+def test_list_window_reads_recent_and_active_tasks_only(tmp_path: Path) -> None:
+    """The window query must not parse the whole ledger as it grows."""
+    from orion.tasks.models import Task
+
+    repo = SQLiteTaskRepository(tmp_path / "tasks.db")
+    for index in range(120):
+        repo.save(
+            Task(
+                task_id=f"task-{index:04d}",
+                state=TaskState.COMPLETED,
+                created_at=f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}",
+            )
+        )
+    repo.save(
+        Task(
+            task_id="task-active",
+            state=TaskState.AWAITING_APPROVAL,
+            created_at="2025-12-31T00:00:00",
+        )
+    )
+
+    window = repo.list_window(limit=50, active_states=frozenset({TaskState.AWAITING_APPROVAL}))
+
+    ids = [task.task_id for task in window]
+    assert len(ids) == 51
+    assert ids[0] == "task-active"
+    assert ids[1] == "task-0070"
+    assert ids[-1] == "task-0119"
+    assert "task-0000" not in ids
+
+
+def test_list_window_has_a_matching_state_index(tmp_path: Path) -> None:
+    from orion.tasks.models import Task
+
+    repo = SQLiteTaskRepository(tmp_path / "tasks.db")
+    repo.save(Task(task_id="t1", state=TaskState.RUNNING))
+
+    conn = repo._connect()  # noqa: SLF001 - query-plan assertion
+    try:
+        plan = " ".join(
+            str(row[3])
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT task_id FROM tasks "
+                "WHERE json_extract(task_json, '$.state') IN ('running')"
+            )
+        )
+    finally:
+        conn.close()
+    assert "idx_tasks_state" in plan

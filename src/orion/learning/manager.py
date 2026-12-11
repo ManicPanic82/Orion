@@ -10,13 +10,15 @@ from typing import TYPE_CHECKING, Any
 
 from orion.experience.models import Experience
 from orion.learning.builder import build_dataset
-from orion.learning.connector import MockTrainerConnector, TrainerConnector
+from orion.learning.connector import TrainerConnector
+from orion.learning.connector_real import TrainerUnavailableError
 from orion.learning.models import (
     DatasetVersion,
     EvaluationResult,
     PromotionRecord,
     PromotionStatus,
     TrainingRun,
+    TrainingStatus,
 )
 from orion.learning.store import LearningStateError, LearningStore
 
@@ -41,7 +43,7 @@ class LearningManager:
         *,
         store: LearningStore | None = None,
     ) -> None:
-        self.connector = connector or MockTrainerConnector()
+        self.connector = connector
         self.model_manager = model_manager
         self._store = store
         self._datasets: dict[str, DatasetVersion] = {}
@@ -75,6 +77,45 @@ class LearningManager:
     def is_mock(self) -> bool:
         """True when the trainer connector is a labelled mock."""
         return bool(getattr(self.connector, "is_mock", False))
+
+    @property
+    def trainer_available(self) -> bool:
+        """Whether a trainer can actually accept work.
+
+        A missing connector is an honest unavailable state, never an implicit
+        mock. A mock connector is available but simulated; a real connector is
+        available only when its transport is configured.
+        """
+        if self.connector is None:
+            return False
+        return bool(getattr(self.connector, "is_available", True))
+
+    @property
+    def trainer_unavailable_reason(self) -> str:
+        if self.connector is None:
+            return "no trainer connector is configured"
+        if self.trainer_available:
+            return ""
+        return str(
+            getattr(self.connector, "unavailable_reason", "")
+            or "the trainer connector has no transport"
+        )
+
+    def trainer_status(self) -> tuple[str, str]:
+        """``(MOCK|REAL|UNAVAILABLE, detail)`` for presentation layers."""
+        if self.connector is None:
+            return (
+                "UNAVAILABLE",
+                "No trainer transport is configured; training cannot be submitted.",
+            )
+        if getattr(self.connector, "is_mock", False):
+            return ("MOCK", "Training runs and metrics are simulated, not measured.")
+        if not self.trainer_available:
+            return (
+                "UNAVAILABLE",
+                self.trainer_unavailable_reason or "the trainer connector has no transport",
+            )
+        return ("REAL", "")
 
     # -- datasets --------------------------------------------------------
 
@@ -124,7 +165,14 @@ class LearningManager:
             base_model_revision=base_model_revision,
             config=dict(config or {}),
         )
-        run = self.connector.submit(run)
+        connector = self.connector
+        if connector is None or not self.trainer_available:
+            raise TrainerUnavailableError(
+                "training requires an available trainer connector",
+                reason=self.trainer_unavailable_reason,
+                details={"dataset_id": dataset.dataset_id},
+            )
+        run = connector.submit(run)
         if self._store is not None:
             self._store.save_run(run)
         with self._lock:
@@ -142,6 +190,49 @@ class LearningManager:
         self._require_healthy()
         with self._lock:
             return list(self._runs.values())
+
+    def refresh_run(self, run_id: str) -> TrainingRun:
+        """Poll the trainer for a run's latest status and persist the result."""
+        self._require_healthy()
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                raise KeyError(f"run not found: {run_id}")
+            if run.status in {
+                TrainingStatus.COMPLETED,
+                TrainingStatus.FAILED,
+                TrainingStatus.CANCELLED,
+            }:
+                return run
+        connector = self.connector
+        if connector is None or not self.trainer_available:
+            return run
+        updated = connector.status(run_id)
+        if self._store is not None:
+            self._store.save_run(updated)
+        with self._lock:
+            self._runs[run_id] = updated
+        return updated
+
+    def cancel_run(self, run_id: str) -> TrainingRun:
+        """Request cancellation from the trainer and persist the reported state."""
+        self._require_healthy()
+        with self._lock:
+            if run_id not in self._runs:
+                raise KeyError(f"run not found: {run_id}")
+        connector = self.connector
+        if connector is None or not self.trainer_available:
+            raise TrainerUnavailableError(
+                "training cannot be cancelled without a trainer connector",
+                reason=self.trainer_unavailable_reason,
+                details={"run_id": run_id},
+            )
+        updated = connector.cancel(run_id)
+        if self._store is not None:
+            self._store.save_run(updated)
+        with self._lock:
+            self._runs[run_id] = updated
+        return updated
 
     # -- evaluation ------------------------------------------------------
 

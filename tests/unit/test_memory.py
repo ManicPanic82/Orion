@@ -97,3 +97,63 @@ def test_model_identity_does_not_affect_memory() -> None:
         mgr = MemoryManager(store)
         mgr.create_memory("fact", scope="global")
         assert len(mgr.search("fact")) == 1
+
+
+def test_fts5_ranked_retrieval_and_budget(tmp_path: Path) -> None:
+    from orion.memory.models import MemoryCategory
+
+    store = MemoryStore(tmp_path / "mem.db")
+    mgr = MemoryManager(store)
+    mgr.create_memory(
+        "The user likes espresso in the morning.",
+        category=MemoryCategory.PREFERENCE,
+        provenance="chat",
+    )
+    mgr.create_memory(
+        "Orion runs on Windows 11 with a GTX 1660 GPU and Ollama tinyllama.",
+        category=MemoryCategory.PROJECT,
+        provenance="hardware-notes",
+    )
+    mgr.create_memory(
+        "Windows 11 PowerShell scripts use pathlib.",
+        category=MemoryCategory.PROCEDURE,
+        provenance="docs",
+    )
+
+    recalled = mgr.retrieve_for_prompt("Which GPU does Orion use on Windows?", limit=2)
+    assert recalled
+    assert "GTX 1660" in recalled[0].content
+
+    formatted = mgr.format_memory_context(recalled, max_chars=250)
+    assert len(formatted) <= 250
+    assert "GTX 1660" in formatted
+    assert "hardware-notes" in formatted
+
+
+def test_retrieve_for_prompt_excludes_secret_deleted_superseded_and_excluded(
+    tmp_path: Path,
+) -> None:
+    from orion.memory.models import MemorySensitivity
+
+    store = MemoryStore(tmp_path / "mem.db")
+    mgr = MemoryManager(store)
+    visible = mgr.create_memory("Orion workspace root is D:/projects.", scope="global")
+    secret = mgr.create_memory(
+        "Orion workspace key is hidden",
+        scope="global",
+        sensitivity=MemorySensitivity.SECRET,
+    )
+    deleted = mgr.create_memory("Orion workspace old path", scope="global")
+    mgr.delete(deleted.memory_id)
+    excluded = mgr.create_memory("Orion workspace private note", scope="private-proj")
+    mgr.exclude_scope("private-proj")
+    old = mgr.create_memory("Orion workspace legacy path", scope="global")
+    mgr.supersede(old.memory_id, visible)
+
+    recalled = mgr.retrieve_for_prompt("Orion workspace", limit=10)
+    ids = {r.memory_id for r in recalled}
+    assert visible.memory_id in ids
+    assert secret.memory_id not in ids
+    assert deleted.memory_id not in ids
+    assert excluded.memory_id not in ids
+    assert old.memory_id not in ids

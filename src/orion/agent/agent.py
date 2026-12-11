@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from orion.agent.models import VerificationResult
-from orion.agent.planner import MockPlanner, Planner
+from orion.agent.planner import Planner, RulesPlanner
 from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.registry import CapabilityRegistry
 from orion.experience.manager import ExperienceRecorder
@@ -51,7 +51,9 @@ class ResidentAgent:
     ) -> None:
         self.task_manager = task_manager or TaskManager()
         self.registry = registry or CapabilityRegistry()
-        self.planner = planner or MockPlanner()
+        # A real deterministic planner is the default; a mock planner must be
+        # injected explicitly so a mock can never masquerade as the default.
+        self.planner = planner or RulesPlanner()
         self.executor = executor or CapabilityExecutor(self.registry)
         self.verifier = verifier or self._default_verifier
         self.experience_recorder = experience_recorder

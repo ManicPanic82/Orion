@@ -16,14 +16,44 @@ class ExperienceLearningViewModel:
         self,
         experience_recorder: ExperienceRecorder,
         learning_manager: LearningManager,
+        *,
+        remote: bool = False,
     ) -> None:
         self._experience_recorder = experience_recorder
         self._learning_manager = learning_manager
+        self._remote = remote
+
+    @property
+    def supports_pipeline_actions(self) -> bool:
+        """False when the page only has read/run lifecycle access (remote Core)."""
+        return not self._remote
 
     @property
     def is_mock(self) -> bool:
         """True when training runs and metrics are produced by a mock connector."""
         return bool(getattr(self._learning_manager, "is_mock", False))
+
+    @property
+    def trainer_state(self) -> tuple[str, str]:
+        """``(state, detail)`` where state is ``MOCK``, ``REAL`` or ``UNAVAILABLE``."""
+        reader = getattr(self._learning_manager, "trainer_status", None)
+        if callable(reader):
+            return reader()
+        connector = getattr(self._learning_manager, "connector", None)
+        if connector is None:
+            return (
+                "UNAVAILABLE",
+                "No trainer transport is configured; training cannot be submitted.",
+            )
+        if getattr(connector, "is_mock", False):
+            return ("MOCK", "Training runs and metrics are simulated, not measured.")
+        if not getattr(connector, "is_available", True):
+            reason = str(
+                getattr(connector, "unavailable_reason", "")
+                or "the trainer connector has no transport"
+            )
+            return ("UNAVAILABLE", reason)
+        return ("REAL", "")
 
     def experiences(self):  # noqa: ANN201 - list[Experience]
         return self._experience_recorder.list_experiences()
@@ -33,6 +63,9 @@ class ExperienceLearningViewModel:
 
     def runs(self) -> list[TrainingRun]:
         return self._learning_manager.list_runs()
+
+    def evaluations(self):
+        return self._learning_manager.list_evaluations()
 
     def promotions(self) -> list[PromotionRecord]:
         return self._learning_manager.list_promotions()
@@ -121,6 +154,22 @@ class ExperienceLearningViewModel:
             "status": run.status.value,
             "dataset_version": run.dataset_version,
         }
+
+    def refresh_run(self, run_id: str) -> dict:
+        """Poll the trainer for the latest status of a run."""
+        run = self._learning_manager.refresh_run(run_id)
+        return {
+            "run_id": run.run_id,
+            "status": run.status.value,
+            "output_path": run.output_path,
+            "metrics": dict(run.metrics),
+            "error": run.error or "",
+        }
+
+    def cancel_run(self, run_id: str) -> dict:
+        """Request cancellation of a training run."""
+        run = self._learning_manager.cancel_run(run_id)
+        return {"run_id": run.run_id, "status": run.status.value}
 
     def evaluate_candidate(
         self, candidate_profile_id: str, metrics: dict[str, object], **kwargs: object

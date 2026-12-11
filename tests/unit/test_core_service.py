@@ -247,3 +247,43 @@ def test_core_starts_and_stops_a_managed_llama_server(tmp_path) -> None:
         core.stop()
 
     assert runtime.stopped == 1
+
+
+def test_snapshot_task_window_is_bounded_but_keeps_active_tasks(tmp_path) -> None:
+    """The unbounded durable ledger must not make every snapshot O(history)."""
+    from orion.tasks.manager import SNAPSHOT_TASK_LIMIT
+    from orion.tasks.models import Task, TaskState
+
+    services = build_default_services(db_path=tmp_path / "orion.db")
+    core = OrionCore(services=services)
+    repository = services.task_manager._repository
+
+    for index in range(SNAPSHOT_TASK_LIMIT + 10):
+        repository.save(
+            Task(
+                task_id=f"task-{index:04d}",
+                title=f"task {index}",
+                state=TaskState.COMPLETED,
+                created_at=f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}",
+            )
+        )
+    repository.save(
+        Task(
+            task_id="task-active",
+            title="still waiting for approval",
+            state=TaskState.AWAITING_APPROVAL,
+            created_at="2025-12-31T00:00:00",
+        )
+    )
+
+    ids = [item["task_id"] for item in core.objectives_payload()]
+
+    # Recent window plus the old task that is still actionable.
+    assert len(ids) == SNAPSHOT_TASK_LIMIT + 1
+    assert ids[0] == "task-active"
+    assert ids[-1] == f"task-{SNAPSHOT_TASK_LIMIT + 9:04d}"
+    # The oldest completed tasks fall outside the window.
+    assert "task-0000" not in ids
+    assert "task-0009" not in ids
+    # Chronological order is preserved for the window that is returned.
+    assert ids[1:] == sorted(ids[1:])

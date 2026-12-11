@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Any
 
 from orion.navigation import DEFAULT_PAGE_ID, PAGE_IDS
+from orion.voice.models import DEFAULT_TTS_VOICE
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -29,7 +30,9 @@ __all__ = [
     "Settings",
     "SettingsError",
     "StartupSettings",
+    "TrainerPreferences",
     "UiSettings",
+    "VoicePreferences",
     "WindowSettings",
 ]
 
@@ -142,6 +145,28 @@ class UiSettings:
 
 
 @dataclass(slots=True)
+class VoicePreferences:
+    """Persisted voice preferences, applied to Core's VoiceManager at startup."""
+
+    tts_voice: str = DEFAULT_TTS_VOICE
+    push_to_talk_hotkey: str = ""
+    tts_speed: float = 1.0
+
+
+@dataclass(slots=True)
+class TrainerPreferences:
+    """Non-secret Unsloth trainer selection for an embedded Core.
+
+    Paths and model names only: no token, credential or training content is
+    stored here. An empty model means the trainer stays unavailable.
+    """
+
+    unsloth_model: str = ""
+    unsloth_executable: str = ""
+    unsloth_output_root: str = ""
+
+
+@dataclass(slots=True)
 class Settings:
     """The complete persisted UI settings document."""
 
@@ -152,6 +177,8 @@ class Settings:
     appearance: AppearanceSettings = field(default_factory=AppearanceSettings)
     startup: StartupSettings = field(default_factory=StartupSettings)
     ui: UiSettings = field(default_factory=UiSettings)
+    voice: VoicePreferences = field(default_factory=VoicePreferences)
+    trainer: TrainerPreferences = field(default_factory=TrainerPreferences)
     core: CoreSettings = field(default_factory=CoreSettings)
 
     # -- serialisation ----------------------------------------------------
@@ -179,6 +206,16 @@ class Settings:
                 "prompted": bool(self.startup.prompted),
             },
             "ui": {"tray_notice_shown": bool(self.ui.tray_notice_shown)},
+            "voice": {
+                "tts_voice": str(self.voice.tts_voice),
+                "push_to_talk_hotkey": str(self.voice.push_to_talk_hotkey),
+                "tts_speed": float(self.voice.tts_speed),
+            },
+            "trainer": {
+                "unsloth_model": str(self.trainer.unsloth_model),
+                "unsloth_executable": str(self.trainer.unsloth_executable),
+                "unsloth_output_root": str(self.trainer.unsloth_output_root),
+            },
             "core": {
                 "enabled": bool(self.core.enabled),
                 "host": str(self.core.host),
@@ -198,6 +235,8 @@ class Settings:
         appearance_raw = _section(raw, "appearance", problems)
         startup_raw = _section(raw, "startup", problems)
         ui_raw = _section(raw, "ui", problems)
+        voice_raw = _section(raw, "voice", problems)
+        trainer_raw = _section(raw, "trainer", problems)
         core_raw = _section(raw, "core", problems)
 
         window = WindowSettings(
@@ -281,6 +320,42 @@ class Settings:
             prompted=_bool(startup_raw, "startup", "prompted", False, problems),
         )
 
+        tts_voice = voice_raw.get("tts_voice", DEFAULT_TTS_VOICE)
+        if not isinstance(tts_voice, str) or not tts_voice.strip():
+            problems.append(
+                f"voice.tts_voice: expected a non-empty string, got {tts_voice!r}; "
+                f"using {DEFAULT_TTS_VOICE!r}"
+            )
+            tts_voice = DEFAULT_TTS_VOICE
+        else:
+            tts_voice = tts_voice.strip()[:64]
+        hotkey_raw = voice_raw.get("push_to_talk_hotkey", "")
+        if not isinstance(hotkey_raw, str):
+            problems.append(
+                f"voice.push_to_talk_hotkey: expected a string, got {type(hotkey_raw).__name__}; "
+                "using empty (disabled)"
+            )
+            hotkey = ""
+        else:
+            hotkey = hotkey_raw.strip()[:64]
+        voice = VoicePreferences(
+            tts_voice=tts_voice,
+            push_to_talk_hotkey=hotkey,
+            tts_speed=_float(voice_raw, "voice", "tts_speed", 1.0, 0.5, 2.0, problems),
+        )
+
+        trainer = TrainerPreferences(
+            unsloth_model=_text(
+                trainer_raw, "trainer", "unsloth_model", "", problems, max_length=256
+            ),
+            unsloth_executable=_text(
+                trainer_raw, "trainer", "unsloth_executable", "", problems, max_length=1024
+            ),
+            unsloth_output_root=_text(
+                trainer_raw, "trainer", "unsloth_output_root", "", problems, max_length=1024
+            ),
+        )
+
         core = CoreSettings(
             enabled=_bool(core_raw, "core", "enabled", False, problems),
             host=str(core_raw.get("host", DEFAULT_HOST)),
@@ -296,6 +371,8 @@ class Settings:
             appearance=appearance,
             startup=startup,
             ui=ui,
+            voice=voice,
+            trainer=trainer,
             core=core,
         )
         return settings, problems
@@ -403,6 +480,34 @@ def _float(
         problems.append(f"{section_name}.{key}: {number} outside {low}..{high}; using {default}")
         return default
     return number
+
+
+def _text(
+    section: Mapping[str, Any],
+    section_name: str,
+    key: str,
+    default: str,
+    problems: list[str],
+    *,
+    max_length: int = 1024,
+) -> str:
+    """Read a bounded, non-secret text value; reject wrong types and oversize."""
+    if key not in section or section[key] is None:
+        return default
+    value = section[key]
+    if not isinstance(value, str):
+        problems.append(
+            f"{section_name}.{key}: expected a string, got {type(value).__name__}; "
+            f"using {default!r}"
+        )
+        return default
+    value = value.strip()
+    if len(value) > max_length:
+        problems.append(
+            f"{section_name}.{key}: longer than {max_length} characters; using {default!r}"
+        )
+        return default
+    return value
 
 
 def _bool(

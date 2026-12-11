@@ -9,10 +9,13 @@ the workspace-scoped filesystem capability so it stays confined and audited.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
+from orion.capabilities.desktop import DesktopCapabilities, WindowsNotificationSink
 from orion.capabilities.filesystem import WorkspaceCapabilities
 from orion.capabilities.models import Capability, IdempotencyClass, RiskLevel
+from orion.capabilities.web import WebCapabilities
 
 __all__ = ["register_real_capabilities"]
 
@@ -42,9 +45,17 @@ def bounded_wait_handler(inp: dict[str, Any], *, cancel_event: Any = None) -> di
 
 
 def register_real_capabilities(
-    registry: Any, *, allowed_roots: tuple[str, ...] | None = None
+    registry: Any,
+    *,
+    allowed_roots: tuple[str, ...] | None = None,
+    web_domain_policy: Any = None,
 ) -> None:
-    """Register the production baseline capability set."""
+    """Register the production baseline capability set.
+
+    ``web_domain_policy`` is an optional ``Callable[[str], bool]`` (for example
+    :meth:`orion.config.providers.WebProviderConfig.permits`) applied to fetch
+    targets, redirect hops, and search results.
+    """
     registry.register(
         Capability(
             capability_id="echo",
@@ -104,3 +115,8 @@ def register_real_capabilities(
             resource_fields=["path"],
         )
     )
+    WebCapabilities(domain_policy=web_domain_policy).register(registry)
+    DesktopCapabilities(
+        notification_sink=WindowsNotificationSink(),
+        workspace_root=Path(roots[0]),
+    ).register(registry)

@@ -12,9 +12,52 @@ transcript or spoken response.
 
 ## TTS (working)
 
-- Runtime: `pyttsx3` 2.99 with Windows SAPI voices.
-- Provider: `RealTTSProvider`, `is_mock=False`, `is_available=True`,
-  `health=True`, two installed SAPI voices (David, Zira).
+Two real engines are supported; the factory picks the best available one and
+never substitutes a mock.
+
+### Kokoro neural TTS (preferred when installed)
+
+- Runtime: `kokoro-onnx` 0.6.1 on ONNX Runtime CPU (the `Kokoro-82M` model, 24 kHz output).
+- Adapter: `RealTTSProvider` with `_speak_with_kokoro`; playback uses
+  `sounddevice.OutputStream` in 100 ms blocks so an interrupt lands within ~100 ms.
+- Model files live outside the repository, by default in
+  `%APPDATA%\Orion\models\tts` (or under `ORION_DATA_DIR`):
+  `kokoro-v1.0.onnx` and `voices-v1.0.bin`.
+- Install: `.\\.venv\\Scripts\\python.exe -m pip install kokoro-onnx`
+  (pulls `phonemizer`, `espeakng-loader` and uses the installed `onnxruntime`).
+
+Configuration:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ORION_KOKORO_MODEL` | `<data-dir>\models\tts\kokoro-v1.0.onnx` | ONNX weights |
+| `ORION_KOKORO_VOICES` | `<data-dir>\models\tts\voices-v1.0.bin` | 54 bundled voices |
+| `ORION_TTS_VOICE` | `af_sarah` | default voice (e.g. `af_heart`, `am_adam`, `am_michael`) |
+| `ORION_TTS_SPEED` | `1.0` | `0.5`–`2.0` |
+
+The Settings page lists every voice in the installed archive and persists the
+choice as `voice.tts_voice` in `settings.json`; the saved choice is applied to
+the voice service at startup and takes precedence over the environment
+defaults. Speaking speed (0.5–2.0) is editable there too (`voice.tts_speed`)
+and a **Test voice** button speaks a sample on a worker thread. Playback is
+chunked by sentence and, for long sentences, at clause boundaries (≤160
+characters), with a bounded synthesis lookahead so the next chunk is generated
+while the current one is spoken.
+
+Measured on this workstation (i7-6700K, CPU-only ONNX Runtime): model load
+~1.9 s; the fp32 export runs at RTF ~0.41–0.47 (about 2x faster than realtime);
+the int8 export runs at RTF ~3.6–3.8 because this CPU lacks VNNI. Use the fp32
+model here. There is no audio input device, but output devices are available.
+A three-sentence reply reached first audio in ~3.3 s including cold model load
+and finished in ~10.7 s.
+
+### Windows SAPI fallback
+
+- Runtime: `pyttsx3` 2.99 with Windows SAPI voices (David/Zira/Mark on this
+  machine). Used only when the Kokoro package, weights, voices or
+  `sounddevice` are unavailable; it is a real provider, not a mock.
+- Both engines report their name through `engine_name`, shown in the
+  Capability Matrix.
 - `_speak_with_pyttsx3` initialises COM (`pythoncom.CoInitialize`) on the
   speaking thread. Agent replies are spoken from worker threads; without this
   SAPI never delivers its stream/word events and `runAndWait()` blocks forever.
@@ -57,8 +100,37 @@ the fix this same check left the speaking thread alive after a 10 s join and
   delays the stop slightly; there is no OS-level audio-device flush.
 
 
+## Global push-to-talk hotkey
+
+- `orion.voice.hotkey.GlobalHotkey` registers one system-wide hotkey with the
+  Win32 `RegisterHotKey` API on a dedicated message-loop thread. Press and
+  release callbacks run on that thread; `RegisterHotKey` only reports the
+  press, so the listener polls the key state until release.
+- `VoiceManager.configure_hotkey("ctrl+shift+space")` wires press to
+  `push_to_talk_start` and release to STT submission; `stop_hotkey()` always
+  unregisters.
+- Configure it in Settings → Voice ("Global push-to-talk hotkey"); an empty
+  value disables it. The saved value is registered at startup.
+- Requires Windows; elsewhere registration reports unavailable instead of
+  pretending to listen.
+
+## Endpointing and barge-in
+
+- `orion.voice.vad.SilenceDetector` ends an utterance after 800 ms of silence
+  following at least 150 ms of speech (energy based, no model). The audio
+  callback dispatches the endpoint on a separate thread, which finishes the
+  capture and submits the transcript.
+- Starting push-to-talk while Orion is speaking stops the speech immediately
+  (barge-in). Both behaviours can be disabled through `VoiceSettings`
+  (`vad_enabled`, `barge_in_enabled`).
+- This workstation exposes no microphone, so endpointing is validated with
+  synthetic PCM and a fake capture stream rather than live speech.
+
 ## STT (working, CPU)
 
+- Runtime detection uses `find_spec` only: importing faster-whisper pulls
+  CTranslate2 and its native libraries, which took minutes of CPU on a cold
+  start. The runtime is imported on the first transcription instead.
 - Runtime: `faster-whisper` 1.2.1 (CTranslate2 4.9.2) on CPU with `int8`.
 - Adapter: `RealSTTProvider` with `_transcribe_with_whisper`.
 - Default model: `tiny.en` (downloaded on first use from Hugging Face).

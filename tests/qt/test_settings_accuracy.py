@@ -75,6 +75,18 @@ def test_remote_real_provider_is_not_labelled_mock(qtbot, store) -> None:
     assert page.mock_badge_visible() is False
 
 
+def test_about_note_matches_the_reported_provider(qtbot, store) -> None:
+    real = SettingsPage(store, Settings(), provider=_FakeProvider(mode="remote", is_mock=False))
+    qtbot.addWidget(real)
+    real_text = _all_labels(real)
+    assert "remain deterministic mocks" not in real_text
+    assert "real model inference" in real_text
+
+    mock = SettingsPage(store, Settings(), provider=_FakeProvider(mode="embedded", is_mock=True))
+    qtbot.addWidget(mock)
+    assert "Deterministic mock" in _all_labels(mock)
+
+
 def test_settings_rows_are_not_squashed_in_a_small_window(qtbot, store) -> None:
     page = SettingsPage(store, Settings())
     qtbot.addWidget(page)

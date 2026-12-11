@@ -10,6 +10,13 @@ import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from orion.autonomy import (
+    AutonomyLevel,
+    AutonomyPolicy,
+    evaluate_autonomy,
+    policy_from_dict,
+    policy_to_dict,
+)
 from orion.permissions.models import (
     ApprovalRequest,
     ApprovalStatus,
@@ -24,6 +31,16 @@ from orion.permissions.store import PermissionState, PermissionStore
 
 log = logging.getLogger(__name__)
 
+# The user-facing autonomy policy is authoritative when present; the gateway
+# mode is its enforcement projection. INDEPENDENT is never derived from a
+# policy: it is an explicit, grant-only posture.
+_POLICY_TO_MODE: dict[AutonomyLevel, AutonomyMode] = {
+    AutonomyLevel.MANUAL: AutonomyMode.RESTRICTED,
+    AutonomyLevel.ASSISTED: AutonomyMode.ASSIST,
+    AutonomyLevel.LIMITED: AutonomyMode.SUPERVISED,
+    AutonomyLevel.SUPERVISED: AutonomyMode.SUPERVISED,
+}
+
 
 class PermissionGateway:
     def __init__(
@@ -32,10 +49,12 @@ class PermissionGateway:
         mode: AutonomyMode = AutonomyMode.SUPERVISED,
         paused: bool = False,
         store: PermissionStore | None = None,
+        policy: AutonomyPolicy | None = None,
     ) -> None:
         self._mode = mode
         self._paused = paused
         self._store = store
+        self._policy = policy
         self._grants: dict[str, PermissionGrant] = {}
         self._approvals: dict[str, ApprovalRequest] = {}
         self._audit: list[AuditRecord] = []
@@ -49,10 +68,18 @@ class PermissionGateway:
             state = store.load()
         except Exception:
             log.exception("permission state could not be loaded; starting with no grants")
-            state = PermissionState(grants={}, approvals={}, audit=[])
+            state = PermissionState(grants={}, approvals={}, audit=[], policy=None)
         self._grants = state.grants
         self._approvals = state.approvals
         self._audit = state.audit
+        if self._policy is None and state.policy is not None:
+            try:
+                self._policy = policy_from_dict(state.policy)
+            except (TypeError, ValueError, KeyError):
+                # A malformed persisted policy must not grant extra authority;
+                # the gateway keeps its explicit mode and records the problem.
+                log.exception("persisted autonomy policy is invalid; ignoring it")
+                self._policy = None
 
     def _on_persistence_failure(self, operation: str) -> None:
         """Fail closed: never retain unverifiable authority in memory."""
@@ -80,11 +107,42 @@ class PermissionGateway:
 
     @property
     def mode(self) -> AutonomyMode:
+        if self._policy is not None:
+            return _POLICY_TO_MODE[self._policy.level]
         return self._mode
 
     def set_mode(self, mode: AutonomyMode) -> None:
+        """Set the fallback mode; an autonomy policy remains authoritative."""
         with self._lock:
             self._mode = mode
+
+    @property
+    def autonomy_policy(self) -> AutonomyPolicy | None:
+        """The single persisted autonomy policy, if one is configured."""
+        with self._lock:
+            return copy.deepcopy(self._policy)
+
+    def set_autonomy_policy(self, policy: AutonomyPolicy | None) -> None:
+        """Persist and apply the autonomy policy (or clear it).
+
+        The policy is the authoritative autonomy configuration when present:
+        :attr:`mode` is derived from its level, and its limits are enforced at
+        execution time here and at plan time by the task manager.
+        """
+        if policy is not None and not isinstance(policy, AutonomyPolicy):
+            raise TypeError("policy must be an AutonomyPolicy or None")
+        with self._lock:
+            self._policy = copy.deepcopy(policy)
+            if self._store is not None:
+                try:
+                    if policy is None:
+                        self._store.clear_policy()
+                    else:
+                        self._store.save_policy(policy_to_dict(policy))
+                except Exception:
+                    # The in-memory restriction stays applied for this process;
+                    # a persistence failure must never silently loosen it.
+                    log.exception("autonomy policy could not be persisted")
 
     @property
     def paused(self) -> bool:
@@ -340,6 +398,24 @@ class PermissionGateway:
                 )
                 return decision
 
+            policy_decision = self._policy_gate(
+                self._policy,
+                capability_id,
+                approval_id=approval_id,
+            )
+            if policy_decision is not None:
+                self._audit_decision(
+                    capability_id,
+                    action or capability_id,
+                    resource,
+                    effective_mode.value,
+                    policy_decision.decision,
+                    policy_decision.rationale_code,
+                    task_id,
+                    step_id,
+                )
+                return policy_decision
+
             effective_action = action or capability_id
             canonical_args = json.dumps(
                 args or {}, sort_keys=True, separators=(",", ":"), default=str
@@ -507,6 +583,46 @@ class PermissionGateway:
                 step_id,
             )
             return decision
+
+    @staticmethod
+    def _policy_gate(
+        policy: AutonomyPolicy | None,
+        capability_id: str,
+        *,
+        approval_id: str | None,
+    ) -> PolicyDecision | None:
+        """Apply execution-time policy constraints, or return None to continue.
+
+        Approval-required capabilities and manual mode ask for an approval
+        rather than denying outright; once an approval id is supplied the normal
+        binding validation decides. Quiet hours and other level limits deny.
+        """
+        if policy is None:
+            return None
+        if capability_id in policy.approval_required_capabilities and approval_id is None:
+            return PolicyDecision(
+                PermissionDecision.REQUIRE_APPROVAL,
+                rationale_code="autonomy_policy_approval",
+                details="capability requires explicit approval by policy",
+            )
+        allowed, reason = evaluate_autonomy(
+            policy, capability_id, task_budget=1, has_approval=approval_id is not None
+        )
+        if allowed:
+            return None
+        if policy.level is AutonomyLevel.MANUAL:
+            if approval_id is not None:
+                return None
+            return PolicyDecision(
+                PermissionDecision.REQUIRE_APPROVAL,
+                rationale_code="autonomy_policy_manual",
+                details=reason,
+            )
+        return PolicyDecision(
+            PermissionDecision.DENY,
+            rationale_code="autonomy_policy_denied",
+            details=reason,
+        )
 
     # -- audit -----------------------------------------------------------
 

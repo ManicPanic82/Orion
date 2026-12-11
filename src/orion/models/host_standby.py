@@ -9,11 +9,14 @@ runtime.
 from __future__ import annotations
 
 import threading
+from typing import TYPE_CHECKING
 
-from orion.core.health import HealthCheck, HealthStatus
 from orion.models.errors import ModelLoadError
 from orion.models.host import BaseHostAdapter, RuntimeDescription
 from orion.models.profile import ModelProfile
+
+if TYPE_CHECKING:
+    from orion.core.health import HealthCheck
 
 __all__ = ["StandbyModelHost"]
 
@@ -60,6 +63,11 @@ class StandbyModelHost(BaseHostAdapter):
         super().cancel_generation()
 
     def health_check(self) -> HealthCheck:
+        # Imported lazily: orion.core.health triggers the heavy core package,
+        # which imports this module, so a module-level import would deadlock
+        # the first `import orion.conversations` / `import orion.models` path.
+        from orion.core.health import HealthCheck, HealthStatus
+
         return HealthCheck(
             name="model",
             status=HealthStatus.OK,

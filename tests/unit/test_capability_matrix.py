@@ -54,3 +54,49 @@ def test_automation_row_reports_configured_scope() -> None:
     rows = _rows(services)
     assert rows["Automation"].status == "REAL"
     assert "Approved roots" in rows["Automation"].detail
+
+
+def test_mock_voice_providers_are_never_reported_real() -> None:
+    services = SimpleNamespace(
+        voice_manager=SimpleNamespace(
+            stt=SimpleNamespace(is_available=True, is_mock=True),
+            tts=SimpleNamespace(is_available=True, is_mock=True),
+        )
+    )
+    rows = _rows(services)
+    assert rows["Voice STT"].status == "MOCK"
+    assert rows["Voice TTS"].status == "MOCK"
+    assert "mock" in rows["Voice STT"].detail.lower()
+
+
+def test_mock_delegation_and_gaming_are_never_reported_real() -> None:
+    services = SimpleNamespace(
+        delegation_manager=SimpleNamespace(
+            provider=SimpleNamespace(is_available=True, is_mock=True)
+        ),
+        gaming_manager=SimpleNamespace(
+            session=SimpleNamespace(is_mock=True, selected_window="Some Game")
+        ),
+    )
+    rows = _rows(services)
+    assert rows["Delegation"].status == "MOCK"
+    assert rows["Gaming"].status == "MOCK"
+
+
+def test_learning_row_distinguishes_mock_real_and_unavailable() -> None:
+    mock = _rows(
+        SimpleNamespace(learning_manager=SimpleNamespace(connector=SimpleNamespace(is_mock=True)))
+    )
+    assert mock["Learning"].status == "MOCK"
+
+    real = _rows(
+        SimpleNamespace(
+            learning_manager=SimpleNamespace(
+                connector=SimpleNamespace(is_mock=False, is_available=True)
+            )
+        )
+    )
+    assert real["Learning"].status == "REAL"
+
+    unavailable = _rows(SimpleNamespace(learning_manager=SimpleNamespace(connector=None)))
+    assert unavailable["Learning"].status == "UNAVAILABLE"

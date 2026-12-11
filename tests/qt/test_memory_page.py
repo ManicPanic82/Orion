@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -304,3 +305,27 @@ def test_main_window_memory_page_without_services_is_unavailable(qtbot, store) -
 
     page = window.page("memory")
     assert page.objectName() == "UnavailablePage"
+
+def test_auto_extracted_review_filter_and_consolidation(qtbot, tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    manager.create_memory(
+        "The workstation uses a GTX 1660 graphics card.", source="auto_chat"
+    )
+    manager.create_memory(
+        "The workstation uses a GTX 1660 graphics card!", source="auto_chat"
+    )
+    manager.create_memory("Manual memory about coffee.")
+    page = MemoryPage(manager)
+    qtbot.addWidget(page)
+
+    assert len(_items(page, "MemoryList")) == 3
+
+    review_only = page.findChild(QCheckBox, "AutoExtractedOnly")
+    assert review_only is not None
+    review_only.setChecked(True)
+
+    assert len(_items(page, "MemoryList")) == 2
+
+    _button(page, "ConsolidateMemoriesButton").click()
+
+    assert "Consolidated 1" in _message(page)

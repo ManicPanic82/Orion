@@ -7,8 +7,9 @@ permission gateway, model manager, experience recorder, and learning manager.
 
 from __future__ import annotations
 
+import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +28,7 @@ from orion.tasks.models import Task
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from orion.scheduler import Scheduler
 
-__all__ = ["OrionCore", "OrionCoreStatus"]
+__all__ = ["OrionCore", "OrionCoreStatus", "PermissionActionError"]
 
 
 class OrionCoreStatus:
@@ -54,6 +55,14 @@ class OrionCoreStatus:
         }
 
 
+class PermissionActionError(RuntimeError):
+    """A permission action was rejected by authoritative gateway state."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class OrionCore:
     """Independent Orion Core process facade.
 
@@ -71,6 +80,9 @@ class OrionCore:
         port: int = 0,
         services: CoreServices | None = None,
         event_archive: EventArchive | None = None,
+        unsloth_model: str | None = None,
+        unsloth_executable: str | None = None,
+        unsloth_output_root: str | None = None,
     ) -> None:
         """Create the facade.
 
@@ -86,7 +98,18 @@ class OrionCore:
         self._services = (
             services
             if services is not None
-            else build_default_services(provider_config=ProviderConfigurationStore().load())
+            else build_default_services(
+                provider_config=ProviderConfigurationStore().load(),
+                # Opt-in local Unsloth training. Explicit caller configuration
+                # (Workstation Settings) wins over the process environment.
+                unsloth_model=unsloth_model or os.environ.get("ORION_UNSLOTH_MODEL", ""),
+                unsloth_executable=(
+                    unsloth_executable or os.environ.get("ORION_UNSLOTH_EXE") or None
+                ),
+                unsloth_output_root=(
+                    unsloth_output_root or os.environ.get("ORION_UNSLOTH_OUTPUT_DIR") or None
+                ),
+            )
         )
         scheduler = getattr(self._services, "scheduler", None)
         if scheduler is not None:
@@ -107,6 +130,7 @@ class OrionCore:
         )
         self._task_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orion-task")
         self._task_workers_lock = threading.Lock()
+        self._task_futures: set[Any] = set()
 
     @property
     def services(self) -> CoreServices:
@@ -344,6 +368,9 @@ class OrionCore:
         if scheduler is not None:
             scheduler.stop()
         self._api.stop()
+        # Drain queued task work before stopping the model server it may use,
+        # so an approved task finishes recording its durable state.
+        self._drain_task_workers()
         llama_server = getattr(self._services, "llama_server", None)
         if llama_server is not None:
             # Only stops a process Core started; an adopted server keeps running.
@@ -404,12 +431,17 @@ class OrionCore:
             if flags["model"]
             else f"{model_status.state.value} — real host"
         )
+        from orion.autonomy import policy_display
+
+        policy = self._services.permission_gateway.autonomy_policy
         return {
             "schema_version": SCHEMA_VERSION,
             "state": self._state.value,
             "status": self._status.status.value,
             "version": self.version,
             "agent": {"mock": flags["agent"], "detail": agent_detail},
+            "autonomy": self._services.permission_gateway.mode.value,
+            "autonomy_policy": "" if policy is None else policy_display(policy),
             "model": {
                 "mock": flags["model"],
                 "state": model_status.state.value,
@@ -511,13 +543,31 @@ class OrionCore:
                 self._services.agent.cancel_task(task_id)
                 self._services.task_manager.finish_cancellation(task_id)
                 raise
-            # Workers mutate the authoritative task ledger off the GUI thread.
-            # Publish a notification when each finishes so clients reload state
-            # instead of polling for it.
-            future.add_done_callback(
-                lambda _future, claimed_id=task_id: self._publish_task_updated(claimed_id)
-            )
+            self._task_futures.add(future)
+        # Register outside the lock: a finished future runs its callback
+        # synchronously, and the callback takes the same non-reentrant lock.
+        # Workers mutate the authoritative task ledger off the GUI thread.
+        # Publish a notification when each finishes so clients reload state
+        # instead of polling for it.
+        future.add_done_callback(
+            lambda finished, claimed_id=task_id: self._on_task_future_done(finished, claimed_id)
+        )
         return self._services.task_manager.get_task(task_id)
+
+    def _on_task_future_done(self, future: Any, task_id: str) -> None:
+        with self._task_workers_lock:
+            self._task_futures.discard(future)
+        self._publish_task_updated(task_id)
+
+    def _drain_task_workers(self, timeout_s: float = 10.0) -> None:
+        """Wait for queued task work so shutdown does not lose durable state."""
+        if threading.current_thread().name.startswith("orion-task"):
+            # A worker must never wait on the pool that is running it.
+            return
+        with self._task_workers_lock:
+            pending = list(self._task_futures)
+        if pending:
+            wait(pending, timeout=timeout_s)
 
     def _publish_task_state(self, event_type: str, task_id: str) -> None:
         """Publish a task notification without making it authoritative."""
@@ -605,6 +655,400 @@ class OrionCore:
     def resident_ai_status(self) -> dict[str, object]:
         return self._services.conversation_manager.model_status()
 
+    # -- permission gateway ------------------------------------------------
+
+    def permissions_state_payload(self) -> dict[str, Any]:
+        from orion.autonomy import policy_display, policy_to_dict
+
+        gateway = self._services.permission_gateway
+        policy = gateway.autonomy_policy
+        return {
+            "mode": gateway.mode.value,
+            "paused": bool(gateway.paused),
+            "audit_count": len(gateway.audit_trail()),
+            "policy": (
+                None
+                if policy is None
+                else {
+                    "level": policy.level.value,
+                    "display": policy_display(policy),
+                    **policy_to_dict(policy),
+                }
+            ),
+        }
+
+    def set_autonomy_policy(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from orion.autonomy import policy_from_dict
+
+        policy = policy_from_dict(payload)
+        gateway = self._services.permission_gateway
+        gateway.set_autonomy_policy(policy)
+        self._services.task_manager.set_autonomy_policy(gateway.autonomy_policy)
+        return self.permissions_state_payload()
+
+    def approvals_payload(self) -> list[dict[str, Any]]:
+        return [
+            approval.as_dict() for approval in self._services.permission_gateway.list_approvals()
+        ]
+
+    def grants_payload(self) -> list[dict[str, Any]]:
+        return [grant.as_dict() for grant in self._services.permission_gateway.list_grants()]
+
+    def audit_payload(self, limit: int = 50) -> list[dict[str, Any]]:
+        records = self._services.permission_gateway.audit_trail()
+        bounded = records[-limit:] if limit > 0 else []
+        return [record.as_dict() for record in bounded]
+
+    def _pending_approval(self, approval_id: str):
+        from orion.permissions.models import ApprovalStatus
+
+        gateway = self._services.permission_gateway
+        try:
+            approval = gateway.get_approval(approval_id)
+        except KeyError as error:
+            raise PermissionActionError(
+                "approval_not_found", f"approval not found: {approval_id}"
+            ) from error
+        if approval.is_expired():
+            raise PermissionActionError("approval_expired", "approval expired")
+        if approval.status is not ApprovalStatus.PENDING:
+            raise PermissionActionError(
+                "approval_not_pending", f"approval is {approval.status.value}"
+            )
+        return approval
+
+    def approve_permission(self, approval_id: str) -> dict[str, Any]:
+        self._pending_approval(approval_id)
+        return self._services.permission_gateway.approve(approval_id).as_dict()
+
+    def deny_permission(self, approval_id: str) -> dict[str, Any]:
+        self._pending_approval(approval_id)
+        return self._services.permission_gateway.deny(approval_id).as_dict()
+
+    def revoke_approval(self, approval_id: str) -> bool:
+        return self._services.permission_gateway.revoke_approval(approval_id)
+
+    def revoke_grant(self, grant_id: str) -> bool:
+        return self._services.permission_gateway.revoke_grant(grant_id)
+
+    # -- learning pipeline -------------------------------------------------
+
+    def learning_state_payload(self) -> dict[str, Any]:
+        manager = self._services.learning_manager
+        state, detail = manager.trainer_status()
+        return {
+            "trainer_state": state,
+            "detail": detail,
+            "is_mock": manager.is_mock,
+            "trainer_available": manager.trainer_available,
+            "dataset_count": len(manager.list_datasets()),
+            "run_count": len(manager.list_runs()),
+        }
+
+    def learning_experiences_payload(self) -> list[dict[str, Any]]:
+        return [
+            experience.as_dict(redact=True)
+            for experience in self._services.experience_recorder.list_experiences()
+        ]
+
+    def learning_datasets_payload(self) -> list[dict[str, Any]]:
+        return [
+            dataset.as_manifest() for dataset in self._services.learning_manager.list_datasets()
+        ]
+
+    def learning_runs_payload(self) -> list[dict[str, Any]]:
+        return [run.as_dict() for run in self._services.learning_manager.list_runs()]
+
+    def learning_run_payload(self, run_id: str) -> dict[str, Any]:
+        return self._services.learning_manager.refresh_run(run_id).as_dict()
+
+    def cancel_learning_run(self, run_id: str) -> dict[str, Any]:
+        return self._services.learning_manager.cancel_run(run_id).as_dict()
+
+    def learning_evaluations_payload(self) -> list[dict[str, Any]]:
+        return [item.as_dict() for item in self._services.learning_manager.list_evaluations()]
+
+    def learning_promotions_payload(self) -> list[dict[str, Any]]:
+        return [item.as_dict() for item in self._services.learning_manager.list_promotions()]
+
+    # -- voice -------------------------------------------------------------
+
+    @staticmethod
+    def _voice_provider_payload(provider: Any) -> dict[str, Any] | None:
+        if provider is None:
+            return None
+        return {
+            "is_mock": bool(getattr(provider, "is_mock", False)),
+            "is_available": getattr(provider, "is_available", None),
+            "unavailable_reason": str(getattr(provider, "unavailable_reason", "") or ""),
+            "last_error": str(getattr(provider, "last_error", "") or ""),
+        }
+
+    def voice_state_payload(self) -> dict[str, Any]:
+        manager = self._services.voice_manager
+        if manager is None:
+            return {"available": False, "reason": "no voice manager is composed"}
+        settings = manager.settings
+        try:
+            health = dict(manager.health())
+        except Exception as error:  # noqa: BLE001 - health failure is reported, not hidden
+            health = {}
+            health_error = f"voice health could not be read: {type(error).__name__}"
+        else:
+            health_error = ""
+        start = getattr(settings, "quiet_hours_start", None)
+        end = getattr(settings, "quiet_hours_end", None)
+        return {
+            "available": True,
+            "health": health,
+            "health_error": health_error,
+            "mic_enabled": bool(manager.mic_enabled),
+            "listening": bool(manager.is_listening),
+            "speaking": bool(manager.is_speaking),
+            "last_error": str(manager.last_error or ""),
+            "providers": {
+                "stt": self._voice_provider_payload(manager.stt),
+                "tts": self._voice_provider_payload(manager.tts),
+            },
+            "settings": {
+                "push_to_talk_enabled": bool(settings.push_to_talk_enabled),
+                "mic_enabled": bool(settings.mic_enabled),
+                "tts_enabled": bool(settings.tts_enabled),
+                "tts_voice": str(settings.tts_voice),
+                "confirm_low_confidence": bool(settings.confirm_low_confidence),
+                "confidence_threshold": float(settings.confidence_threshold),
+                "quiet_hours_start": start.isoformat() if start is not None else None,
+                "quiet_hours_end": end.isoformat() if end is not None else None,
+            },
+            "tts_voices": list(manager.available_tts_voices()),
+        }
+
+    def voice_push_to_talk_start(self) -> dict[str, Any]:
+        manager = self._services.voice_manager
+        if manager is None:
+            return {"started": False, "last_error": "voice is not available"}
+        started = bool(manager.push_to_talk_start())
+        return {"started": started, "last_error": str(manager.last_error or "")}
+
+    def voice_push_to_talk_stop(self) -> dict[str, Any]:
+        manager = self._services.voice_manager
+        if manager is None:
+            return {"transcript": None, "last_error": "voice is not available"}
+        transcript = manager.push_to_talk_stop()
+        return {
+            "transcript": transcript.as_dict() if transcript is not None else None,
+            "last_error": str(manager.last_error or ""),
+        }
+
+    def voice_submit_transcription(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from orion.voice.models import Transcription
+
+        manager = self._services.voice_manager
+        if manager is None:
+            return {"submitted": False, "last_error": "voice is not available"}
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("transcript text must be a non-empty string")
+        confidence = payload.get("confidence", 1.0)
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+            raise ValueError("transcript confidence must be a number")
+        transcript = Transcription(
+            text=text[:20_000],
+            confidence=float(confidence),
+            requires_confirmation=bool(payload.get("requires_confirmation", False)),
+            language=str(payload.get("language", "en") or "en"),
+        )
+        submitted = bool(manager.submit_transcription(transcript))
+        return {"submitted": submitted, "last_error": str(manager.last_error or "")}
+
+    def voice_stop_speaking(self) -> dict[str, Any]:
+        manager = self._services.voice_manager
+        if manager is None:
+            return {"stopped": False}
+        manager.stop_speaking()
+        return {"stopped": True}
+
+    # -- delegation --------------------------------------------------------
+
+    @staticmethod
+    def _delegation_task_payload(task: Any) -> dict[str, Any]:
+        """Safe task view: never include the handoff payload or permission context."""
+        return {
+            "task_id": str(getattr(task, "task_id", "")),
+            "parent_task_id": getattr(task, "parent_task_id", None),
+            "provider_task_id": str(getattr(task, "provider_task_id", "")),
+            "status": str(
+                getattr(getattr(task, "status", ""), "value", getattr(task, "status", ""))
+            ),
+            "created_at": str(getattr(task, "created_at", "")),
+            "updated_at": str(getattr(task, "updated_at", "")),
+            "result": dict(getattr(task, "result", {}) or {}),
+            "artifacts": [str(item) for item in getattr(task, "artifacts", []) or []],
+            "error": getattr(task, "error", None),
+        }
+
+    def delegation_state_payload(self) -> dict[str, Any]:
+        manager = self._services.delegation_manager
+        if manager is None:
+            return {"available": False, "reason": "no delegation manager is composed"}
+        provider = getattr(manager, "provider", None)
+        try:
+            health = bool(manager.health())
+        except Exception as error:  # noqa: BLE001 - reported, never hidden
+            health = False
+            health_error = f"{type(error).__name__}: {error}"
+        else:
+            health_error = ""
+        return {
+            "available": True,
+            "health": health,
+            "health_error": health_error,
+            "task_count": len(manager.list_tasks()),
+            "provider": (
+                None
+                if provider is None
+                else {
+                    "kind": type(provider).__name__,
+                    "is_mock": bool(getattr(provider, "is_mock", False)),
+                    "is_available": getattr(provider, "is_available", None),
+                    "unavailable_reason": str(getattr(provider, "unavailable_reason", "") or ""),
+                    "last_error": str(getattr(provider, "last_error", "") or ""),
+                }
+            ),
+        }
+
+    def delegation_tasks_payload(self) -> list[dict[str, Any]]:
+        manager = self._services.delegation_manager
+        if manager is None:
+            raise KeyError("delegation manager is not composed")
+        return [self._delegation_task_payload(task) for task in manager.list_tasks()]
+
+    def delegation_task_payload(self, task_id: str) -> dict[str, Any]:
+        manager = self._services.delegation_manager
+        if manager is None:
+            raise KeyError("delegation manager is not composed")
+        return self._delegation_task_payload(manager.progress(task_id))
+
+    def cancel_delegation_task(self, task_id: str) -> dict[str, Any]:
+        manager = self._services.delegation_manager
+        if manager is None:
+            raise KeyError("delegation manager is not composed")
+        return self._delegation_task_payload(manager.cancel(task_id))
+
+    def verify_delegation_task(self, task_id: str) -> dict[str, Any]:
+        manager = self._services.delegation_manager
+        if manager is None:
+            raise KeyError("delegation manager is not composed")
+        return {"verified": bool(manager.verify_result(task_id))}
+
+    def submit_delegation(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from orion.delegation.models import DelegationPayload
+
+        manager = self._services.delegation_manager
+        if manager is None:
+            raise KeyError("delegation manager is not composed")
+        objective = payload.get("objective")
+        if not isinstance(objective, str) or not objective.strip():
+            raise ValueError("delegation objective must be a non-empty string")
+        if len(objective) > 2_000:
+            raise ValueError("delegation objective exceeds the allowed length")
+        handoff = DelegationPayload(
+            objective=objective,
+            scope=str(payload.get("scope", "") or "")[:256],
+            constraints=[str(item)[:256] for item in payload.get("constraints", [])][:32],
+            allowed_workspace=str(payload.get("allowed_workspace", "") or "")[:1024],
+            expected_artifacts=[str(item)[:256] for item in payload.get("expected_artifacts", [])][
+                :32
+            ],
+            acceptance_criteria=[
+                str(item)[:256] for item in payload.get("acceptance_criteria", [])
+            ][:32],
+            # A remote caller never supplies the permission context: the
+            # external agent inherits Orion's gateway decision.
+        )
+        parent = payload.get("parent_task_id")
+        approval = payload.get("approval_id")
+        task = manager.submit(
+            handoff,
+            parent_task_id=str(parent) if isinstance(parent, str) and parent else None,
+            approval_id=str(approval) if isinstance(approval, str) and approval else None,
+        )
+        return self._delegation_task_payload(task)
+
+    # -- gaming ------------------------------------------------------------
+
+    @staticmethod
+    def _gaming_episode_payload(episode: Any) -> dict[str, Any]:
+        """Safe episode view: no observation image data and no free-text notes."""
+        observations = getattr(episode, "observations", ()) or ()
+        actions = getattr(episode, "actions", ()) or ()
+        return {
+            "episode_id": str(getattr(episode, "episode_id", "")),
+            "task_id": str(getattr(episode, "task_id", "")),
+            "started_at": str(getattr(episode, "started_at", "")),
+            "ended_at": getattr(episode, "ended_at", None),
+            "reward": float(getattr(episode, "reward", 0.0) or 0.0),
+            "success_metrics": dict(getattr(episode, "success_metrics", {}) or {}),
+            "observation_count": len(observations),
+            "action_count": len(actions),
+        }
+
+    def gaming_state_payload(self) -> dict[str, Any]:
+        manager = self._services.gaming_manager
+        if manager is None:
+            return {"available": False, "reason": "no gaming manager is composed"}
+        session = getattr(manager, "session", None)
+        try:
+            actions_allowed = bool(manager.is_action_allowed())
+        except Exception:  # noqa: BLE001 - reported as unknown, never hidden
+            actions_allowed = None
+        delivered: Any = None
+        if session is not None:
+            getter = getattr(session, "delivered_actions", None)
+            if callable(getter):
+                try:
+                    delivered = getter()
+                except Exception:  # noqa: BLE001
+                    delivered = None
+        try:
+            delivered_count = len(delivered) if delivered is not None else None
+        except TypeError:
+            delivered_count = None
+        return {
+            "available": True,
+            "selected_window": str(getattr(manager, "selected_window", "") or ""),
+            "foreground_window": getattr(manager, "foreground_window", None),
+            "capture_state": str(
+                getattr(getattr(manager, "capture_state", ""), "value", manager.capture_state)
+            ),
+            "actions_allowed": actions_allowed,
+            "episode_count": len(manager.list_episodes()),
+            "session": (
+                None
+                if session is None
+                else {
+                    "kind": type(session).__name__,
+                    "is_mock": bool(getattr(session, "is_mock", False)),
+                    "is_available": getattr(session, "is_available", None),
+                    "unavailable_reason": str(getattr(session, "unavailable_reason", "") or ""),
+                    "last_error": str(getattr(session, "last_error", "") or ""),
+                    "delivered_action_count": delivered_count,
+                }
+            ),
+        }
+
+    def gaming_episodes_payload(self) -> list[dict[str, Any]]:
+        manager = self._services.gaming_manager
+        if manager is None:
+            raise KeyError("gaming manager is not composed")
+        return [self._gaming_episode_payload(episode) for episode in manager.list_episodes()]
+
+    def gaming_episode_payload(self, episode_id: str) -> dict[str, Any]:
+        manager = self._services.gaming_manager
+        if manager is None:
+            raise KeyError("gaming manager is not composed")
+        return self._gaming_episode_payload(manager.get_episode(episode_id))
+
     def task_payload(self, task: Task) -> dict[str, Any]:
         """Serialize a task for API transport."""
         return {
@@ -646,8 +1090,16 @@ class OrionCore:
         }
 
     def objectives_payload(self) -> list[dict[str, Any]]:
-        """Serialize all tasks (the objective ledger) for API transport."""
-        return [self.task_payload(task) for task in self._services.task_manager.list_tasks()]
+        """Serialize the snapshot's task window for API transport.
+
+        The durable ledger is unbounded, so the snapshot carries only the most
+        recent ``SNAPSHOT_TASK_LIMIT`` tasks plus every non-terminal task (which
+        may still need approval, cancellation or inspection). Ordering stays
+        chronological, matching the previous full-ledger payload.
+        """
+        return [
+            self.task_payload(task) for task in self._services.task_manager.list_snapshot_tasks()
+        ]
 
     def objective_tasks_payload(self, objective_id: str) -> list[dict[str, Any]]:
         return [self.task_payload(task) for task in self.objective_tasks(objective_id)]

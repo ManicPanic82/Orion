@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QTextCharFormat, QTextCursor
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
-    QTextEdit,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from orion.conversations.task_proposal import TASK_CONFIRM_SUFFIX
+from orion.conversations.web_access import WEB_CONFIRM_SUFFIX, WEB_CONFIRM_TTL_S
 from orion.state.models import ComponentStatus, StatusKind
 from orion.ui.viewmodels.resident_ai_vm import ResidentAIViewModel
 from orion.ui.viewmodels.resident_ai_voice_vm import ResidentAIVoiceViewModel
@@ -26,6 +33,12 @@ from orion.ui.widgets.card import Card
 from orion.ui.widgets.status_pill import StatusPill
 
 __all__ = ["ResidentAIChatPage"]
+
+# Markdown links first, then bare URLs. Trailing prose punctuation is peeled
+# off a bare URL before it becomes an anchor.
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>\"')]+)", re.I)
+_LINK_TRAILING = ".,;:!?"
+_LINK_COLOR = "#6cb6ff"
 
 
 class _Signals(QObject):
@@ -69,6 +82,7 @@ class ResidentAIChatPage(QWidget):
         self._model_ready = False
         self._active_delta = None
         self._last_user_text = ""
+        self._web_confirmation_visible = False
         self._status_timer = QTimer(self)
         # Core pushes events; this is only a slow fallback while the page is
         # visible (it performs a localhost health request on each tick).
@@ -109,10 +123,15 @@ class ResidentAIChatPage(QWidget):
         self._new_conversation.clicked.connect(self._new_chat)
         history_row.addWidget(self._new_conversation)
         history_card.add_layout(history_row)
-        self._log = QTextEdit(history_card)
+        self._log = QTextBrowser(history_card)
         self._log.setReadOnly(True)
+        self._log.setOpenExternalLinks(True)
+        self._log.setOpenLinks(True)
         self._log.setPlaceholderText("Start a conversation when a model is connected.")
         self._log.setObjectName("ChatLog")
+        self._log.setToolTip("Links open in your browser; right-click a link to copy or save it.")
+        self._log.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._log.customContextMenuRequested.connect(self._show_chat_menu)
         history_card.add_widget(self._log)
         outer.addWidget(history_card, 1)
 
@@ -166,6 +185,27 @@ class ResidentAIChatPage(QWidget):
         voice_row.addWidget(self._voice_status, 1)
         outer.addLayout(voice_row)
         self._sync_voice_state()
+
+        web_row = QHBoxLayout()
+        web_row.setSpacing(8)
+        self._allow_web = QPushButton("Allow web request", self)
+        self._allow_web.setObjectName("AllowWebRequestButton")
+        self._allow_web.clicked.connect(lambda: self._answer_web_confirmation("yes"))
+        web_row.addWidget(self._allow_web)
+        self._deny_web = QPushButton("Deny", self)
+        self._deny_web.setObjectName("DenyWebRequestButton")
+        self._deny_web.clicked.connect(lambda: self._answer_web_confirmation("no"))
+        web_row.addWidget(self._deny_web)
+        self._web_status = QLabel("", self)
+        self._web_status.setObjectName("WebRequestStatus")
+        self._web_status.setProperty("role", "muted")
+        self._web_status.setWordWrap(True)
+        web_row.addWidget(self._web_status, 1)
+        outer.addLayout(web_row)
+        self._web_timer = QTimer(self)
+        self._web_timer.setSingleShot(True)
+        self._web_timer.timeout.connect(self._expire_web_confirmation)
+        self._set_web_confirmation_visible(False)
 
         self._sync_send_state()
         self._refresh_status()
@@ -303,6 +343,62 @@ class ResidentAIChatPage(QWidget):
                 self._last_user_text = content
             self._insert_message(role, content, state)
         self._create_task.setEnabled(bool(self._last_user_text) and not self._generation_active)
+        self._sync_web_confirmation(messages)
+
+    # -- web confirmation --------------------------------------------------
+
+    @staticmethod
+    def _awaiting_confirmation(messages) -> str:
+        """Return 'web', 'task', or '' for the last assistant message."""
+        items = messages if isinstance(messages, (list, tuple)) else ()
+        for message in reversed(items):
+            if ResidentAIChatPage._field(message, "role") != "assistant":
+                continue
+            if ResidentAIChatPage._field(message, "status") not in {"", "complete"}:
+                return ""
+            content = ResidentAIChatPage._field(message, "content").rstrip()
+            if content.endswith(WEB_CONFIRM_SUFFIX):
+                return "web"
+            if content.endswith(TASK_CONFIRM_SUFFIX):
+                return "task"
+            return ""
+        return ""
+
+    def _set_web_confirmation_visible(self, visible: bool) -> None:
+        self._web_confirmation_visible = visible
+        self._allow_web.setVisible(visible)
+        self._deny_web.setVisible(visible)
+        self._web_status.setVisible(visible)
+        if visible:
+            self._allow_web.setEnabled(True)
+            self._deny_web.setEnabled(True)
+
+    def _sync_web_confirmation(self, messages) -> None:
+        kind = self._awaiting_confirmation(messages)
+        if kind:
+            self._allow_web.setText("Allow web request" if kind == "web" else "Allow task")
+            if not self._web_confirmation_visible:
+                label = "Web request" if kind == "web" else "Task"
+                self._web_status.setText(
+                    f"{label} pending - allow or deny within {int(WEB_CONFIRM_TTL_S)} seconds."
+                )
+                self._set_web_confirmation_visible(True)
+                self._web_timer.start(int(WEB_CONFIRM_TTL_S * 1000))
+        elif self._web_confirmation_visible:
+            self._web_timer.stop()
+            self._set_web_confirmation_visible(False)
+
+    def _answer_web_confirmation(self, answer: str) -> None:
+        self._allow_web.setEnabled(False)
+        self._deny_web.setEnabled(False)
+        self._web_timer.stop()
+        self._input.setText(answer)
+        self._on_send()
+
+    def _expire_web_confirmation(self) -> None:
+        self._allow_web.setEnabled(False)
+        self._deny_web.setEnabled(False)
+        self._web_status.setText("Request expired. Ask again if you still want it.")
 
     def _insert_message(self, role: str, content: str, status: str = "") -> None:
         cursor = self._log.textCursor()
@@ -310,7 +406,7 @@ class ResidentAIChatPage(QWidget):
         heading = QTextCharFormat()
         heading.setFontWeight(700)
         cursor.insertText(("You" if role == "user" else "Orion") + ": ", heading)
-        cursor.insertText(content)
+        self._insert_linkified(cursor, content)
         if status in {"failed", "cancelled"}:
             note = QTextCharFormat()
             note.setForeground(Qt.GlobalColor.darkYellow)
@@ -318,6 +414,91 @@ class ResidentAIChatPage(QWidget):
         cursor.insertText("\n\n")
         self._log.setTextCursor(cursor)
         self._log.ensureCursorVisible()
+
+    @staticmethod
+    def _insert_linkified(cursor: QTextCursor, text: str) -> None:
+        """Insert ``text`` with URLs (bare or markdown) as clickable anchors."""
+        position = 0
+        for match in _LINK_RE.finditer(text):
+            cursor.insertText(text[position : match.start()])
+            trailing = ""
+            if match.group(2):
+                label, href = match.group(1), match.group(2)
+            else:
+                label = href = match.group(3)
+                while href and href[-1] in _LINK_TRAILING:
+                    trailing = href[-1] + trailing
+                    href = href[:-1]
+                    label = href
+            if href:
+                link = QTextCharFormat()
+                link.setAnchor(True)
+                link.setAnchorHref(href)
+                link.setForeground(QColor(_LINK_COLOR))
+                link.setFontUnderline(True)
+                cursor.insertText(label, link)
+            else:
+                cursor.insertText(label)
+            cursor.insertText(trailing)
+            position = match.end()
+        cursor.insertText(text[position:])
+
+    # -- links -------------------------------------------------------------
+
+    def _link_at(self, position) -> str:
+        cursor = self._log.cursorForPosition(position)
+        href = str(cursor.charFormat().anchorHref() or "")
+        if not href:
+            cursor.movePosition(
+                QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor
+            )
+            href = str(cursor.charFormat().anchorHref() or "")
+        return href
+
+    def _show_chat_menu(self, position) -> None:
+        href = self._link_at(position)
+        global_position = self._log.mapToGlobal(position)
+        if not href:
+            menu = self._log.createStandardContextMenu()
+            menu.exec(global_position)
+            return
+        menu = QMenu(self._log)
+        open_action = menu.addAction("Open link")
+        copy_action = menu.addAction("Copy link")
+        save_action = menu.addAction("Save link…")
+        chosen = menu.exec(global_position)
+        if chosen is open_action:
+            QDesktopServices.openUrl(QUrl(href))
+        elif chosen is copy_action:
+            QApplication.clipboard().setText(href)
+        elif chosen is save_action:
+            self._save_link(href)
+
+    def _save_link(self, href: str, path: str | None = None) -> Path | None:
+        """Write the link as a Windows shortcut, Markdown or plain text."""
+        if path is None:
+            suggested = QUrl(href).host() or "link"
+            path, _selected = QFileDialog.getSaveFileName(
+                self,
+                "Save link",
+                str(Path.home() / f"{suggested}.url"),
+                "Internet shortcut (*.url);;Markdown (*.md);;Text (*.txt)",
+            )
+        if not path:
+            return None
+        target = Path(path)
+        suffix = target.suffix.lower()
+        if suffix == ".md":
+            title = QUrl(href).host() or href
+            content = f"[{title}]({href})\n"
+        elif suffix == ".txt":
+            content = href + "\n"
+        else:
+            if not suffix:
+                target = target.with_suffix(".url")
+            content = f"[InternetShortcut]\nURL={href}\n"
+        target.write_text(content, encoding="utf-8")
+        return target
 
     def _append_delta(self, delta: str) -> None:
         cursor = self._log.textCursor()
@@ -460,5 +641,30 @@ class ResidentAIChatPage(QWidget):
     def voice_status_text(self) -> str:
         return self._voice_status.text()
 
+    def allow_web_button(self) -> QPushButton:
+        return self._allow_web
+
+    def deny_web_button(self) -> QPushButton:
+        return self._deny_web
+
+    def web_status_text(self) -> str:
+        return self._web_status.text()
+
     def transcript_text(self) -> str:
         return self._log.toPlainText()
+
+    def link_targets(self) -> list[str]:
+        """Anchor targets in the transcript, for diagnostics and tests."""
+        targets: list[str] = []
+        block = self._log.document().begin()
+        while block.isValid():
+            iterator = block.begin()
+            while not iterator.atEnd():
+                fragment = iterator.fragment()
+                if fragment.isValid():
+                    href = str(fragment.charFormat().anchorHref() or "")
+                    if href and href not in targets:
+                        targets.append(href)
+                iterator += 1
+            block = block.next()
+        return targets

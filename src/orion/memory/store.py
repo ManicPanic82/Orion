@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from orion.memory.models import MemoryCategory, MemoryRecord, MemorySensitivity, MemoryState
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 
 _CREATE_TABLES = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -38,6 +43,19 @@ CREATE INDEX IF NOT EXISTS ix_memories_state_created ON memories(state, created_
 CREATE INDEX IF NOT EXISTS ix_memories_scope_created ON memories(scope, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_memories_category_created ON memories(category, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_memories_project_created ON memories(project_id, created_at DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    memory_id UNINDEXED,
+    content,
+    provenance,
+    category,
+    tokenize='porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    vector TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -59,6 +77,14 @@ class MemoryStore:
             try:
                 cur = conn.cursor()
                 cur.executescript(_CREATE_TABLES)
+                cur.execute(
+                    """INSERT INTO memories_fts(memory_id, content, provenance, category)
+                    SELECT m.memory_id, m.content, m.provenance, m.category
+                    FROM memories AS m
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM memories_fts AS f WHERE f.memory_id = m.memory_id
+                    )"""
+                )
                 cur.execute(
                     "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)", (SCHEMA_VERSION,)
                 )
@@ -105,6 +131,17 @@ class MemoryStore:
                         json.dumps(record.metadata),
                     ),
                 )
+                conn.execute("DELETE FROM memories_fts WHERE memory_id=?", (record.memory_id,))
+                conn.execute(
+                    """INSERT INTO memories_fts(memory_id, content, provenance, category)
+                    VALUES (?,?,?,?)""",
+                    (
+                        record.memory_id,
+                        record.content,
+                        record.provenance,
+                        record.category.value,
+                    ),
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -126,12 +163,59 @@ class MemoryStore:
             try:
                 if hard:
                     cur = conn.execute("DELETE FROM memories WHERE memory_id=?", (memory_id,))
+                    conn.execute("DELETE FROM memories_fts WHERE memory_id=?", (memory_id,))
+                    conn.execute("DELETE FROM memory_embeddings WHERE memory_id=?", (memory_id,))
                 else:
                     cur = conn.execute(
                         "UPDATE memories SET state='deleted' WHERE memory_id=?", (memory_id,)
                     )
                 conn.commit()
                 return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def save_embedding(self, memory_id: str, model: str, vector: Sequence[float]) -> None:
+        """Persist one embedding; the vector is stored as a JSON array."""
+        payload = json.dumps([round(float(value), 6) for value in vector])
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """INSERT OR REPLACE INTO memory_embeddings
+                    (memory_id, model, vector, updated_at) VALUES (?,?,?,?)""",
+                    (memory_id, model, payload, datetime.now(UTC).isoformat()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def load_embeddings(self, model: str) -> dict[str, tuple[float, ...]]:
+        """Return every stored vector for ``model`` keyed by memory id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT memory_id, vector FROM memory_embeddings WHERE model=?",
+                    (model,),
+                ).fetchall()
+            finally:
+                conn.close()
+        embeddings: dict[str, tuple[float, ...]] = {}
+        for row in rows:
+            try:
+                embeddings[row["memory_id"]] = tuple(
+                    float(value) for value in json.loads(row["vector"])
+                )
+            except (TypeError, ValueError):
+                continue
+        return embeddings
+
+    def delete_embedding(self, memory_id: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM memory_embeddings WHERE memory_id=?", (memory_id,))
+                conn.commit()
             finally:
                 conn.close()
 
@@ -194,6 +278,87 @@ class MemoryStore:
             records = [r for r in records if not r.is_expired()]
         return records
 
+    def search_ranked(
+        self,
+        query: str,
+        *,
+        scope: str | None = None,
+        project_id: str | None = None,
+        category: str | None = None,
+        include_deleted: bool = False,
+        include_expired: bool = False,
+        include_superseded: bool = False,
+        exclude_secret: bool = True,
+        limit: int = 10,
+    ) -> list[tuple[MemoryRecord, float]]:
+        """Return memories ranked by SQLite FTS5 BM25 relevance, with LIKE fallback."""
+        tokens = _TOKEN_RE.findall(query or "")
+        clauses = ["m.state != 'excluded'"]
+        params: list[Any] = []
+        if not include_deleted:
+            clauses.append("m.state != 'deleted'")
+        if not include_superseded:
+            clauses.append("m.state != 'superseded'")
+        if exclude_secret:
+            clauses.append("m.sensitivity != 'secret'")
+        if scope is not None:
+            clauses.append("m.scope = ?")
+            params.append(scope)
+        if project_id is not None:
+            clauses.append("m.project_id = ?")
+            params.append(project_id)
+        if category is not None:
+            clauses.append("m.category = ?")
+            params.append(category)
+
+        rows: list[sqlite3.Row] = []
+        if tokens:
+            fts_expr = " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens[:24]))
+            where = " AND ".join(clauses)
+            sql = (
+                "SELECT m.*, (-bm25(memories_fts)) AS rank_score "
+                "FROM memories_fts "
+                "JOIN memories AS m ON m.memory_id = memories_fts.memory_id "
+                f"WHERE memories_fts MATCH ? AND {where} "
+                "ORDER BY bm25(memories_fts) ASC, m.confidence DESC, m.created_at DESC "
+                "LIMIT ?"
+            )
+            with self._lock:
+                conn = self._connect()
+                try:
+                    rows = conn.execute(sql, [fts_expr, *params, limit]).fetchall()
+                finally:
+                    conn.close()
+
+        if rows:
+            results: list[tuple[MemoryRecord, float]] = []
+            for row in rows:
+                record = self._row_to_record(row)
+                if not include_expired and record.is_expired():
+                    continue
+                results.append((record, float(row["rank_score"])))
+            if results:
+                return results
+
+        # Fallback to substring LIKE search for short/non-word queries.
+        fallback = self.search(
+            query,
+            scope=scope,
+            project_id=project_id,
+            category=category,
+            include_deleted=include_deleted,
+            include_expired=include_expired,
+            include_superseded=include_superseded,
+            limit=limit,
+        )
+        filtered = [
+            r
+            for r in fallback
+            if r.state is not MemoryState.EXCLUDED
+            and (not exclude_secret or r.sensitivity is not MemorySensitivity.SECRET)
+        ]
+        return [(r, float(r.confidence)) for r in filtered]
+
     def _row_to_record(self, row: sqlite3.Row) -> MemoryRecord:
         import json as _json
 
@@ -241,3 +406,4 @@ class MemoryStore:
             import shutil
 
             shutil.copyfile(src, self.db_path)
+        self._migrate()

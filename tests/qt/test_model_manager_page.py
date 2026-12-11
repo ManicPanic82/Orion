@@ -54,7 +54,7 @@ def test_page_starts_and_stops_the_managed_server(qtbot) -> None:
     qtbot.mouseClick(start, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: runtime.calls == ["start"])
     qtbot.waitUntil(lambda: page.findChild(QPushButton, "ModelServerStart").isEnabled() is False)
-    assert page.findChild(QPushButton, "ModelServerStop").isEnabled() is True
+    qtbot.waitUntil(lambda: page.findChild(QPushButton, "ModelServerStop").isEnabled())
 
     qtbot.mouseClick(page.findChild(QPushButton, "ModelServerStop"), Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: runtime.calls == ["start", "stop"])

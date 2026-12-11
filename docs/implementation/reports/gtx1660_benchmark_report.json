@@ -1,0 +1,48 @@
+{
+  "benchmarks": [
+    {
+      "result_id": "f5ffd5ad-c4b5-431a-8c34-1be7f8a80886",
+      "model": "qwen2.5-coder:3b",
+      "adapter": null,
+      "quantisation": "endpoint-defined",
+      "context_length": 48,
+      "load_time_s": 0.10771680000470951,
+      "time_to_first_token_s": 0.0360600666802687,
+      "tokens_per_second": 31.002577171975847,
+      "peak_vram_mb": 5660.0,
+      "peak_ram_mb": 0.0,
+      "sustained_ok": true,
+      "output_sample": "benchmark ok",
+      "notes": "real inference via local OpenAI-compatible endpoint; nvidia-smi telemetry",
+      "run_at": "2026-12-01T21:13:00.929976+00:00"
+    }
+  ],
+  "inventory": {
+    "inventory_id": "ad8a8515-3beb-4a7c-b519-b4751fecf5dc",
+    "collected_at": "2026-12-01T21:13:04.193261+00:00",
+    "os_version": "Microsoft Windows 10 Pro 10.0.19045 19045",
+    "os_arch": "AMD64",
+    "cpu": "Intel(R) Core(TM) i7-6700K CPU @ 4.00GHz",
+    "ram_mb": 32704,
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce GTX 1660",
+        "vendor": "NVIDIA",
+        "compute_capability": "",
+        "memory_mb": 6144,
+        "driver_version": "560.94",
+        "device_id": "GPU-3f03f7df-a4b6-a9ce-cd89-634b10448db7"
+      },
+      {
+        "name": "StarDesk Virtual Display Adapter",
+        "vendor": "other",
+        "compute_capability": "",
+        "memory_mb": 0,
+        "driver_version": "18.43.12.322",
+        "device_id": "ROOT\\DISPLAY\\0000"
+      }
+    ],
+    "python_version": "3.12.10",
+    "notes": []
+  }
+}

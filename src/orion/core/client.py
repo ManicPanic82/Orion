@@ -30,16 +30,36 @@ from urllib.request import Request, urlopen
 
 from orion.core.api import (
     DEFAULT_EVENT_PAGE,
+    DELEGATION_STATE_PATH,
+    DELEGATION_TASKS_PATH,
     EVENTS_PATH,
     EVENTS_STREAM_PATH,
+    GAMING_EPISODES_PATH,
+    GAMING_STATE_PATH,
     HEALTH_PATH,
+    LEARNING_DATASETS_PATH,
+    LEARNING_EVALUATIONS_PATH,
+    LEARNING_EXPERIENCES_PATH,
+    LEARNING_PROMOTIONS_PATH,
+    LEARNING_RUNS_PATH,
+    LEARNING_STATE_PATH,
     LOOPBACK_HOSTS,
     MAX_EVENT_PAGE,
     MAX_ID_LENGTH,
     MAX_OBJECTIVE_LENGTH,
     OBJECTIVES_PATH,
+    PERMISSIONS_APPROVALS_PATH,
+    PERMISSIONS_AUDIT_PATH,
+    PERMISSIONS_GRANTS_PATH,
+    PERMISSIONS_POLICY_PATH,
+    PERMISSIONS_STATE_PATH,
     SCHEMA_VERSION,
     SNAPSHOT_PATH,
+    VOICE_PTT_START_PATH,
+    VOICE_PTT_STOP_PATH,
+    VOICE_STATE_PATH,
+    VOICE_STOP_SPEAKING_PATH,
+    VOICE_SUBMIT_TRANSCRIPTION_PATH,
 )
 from orion.core.events import EventPage, OrionEvent
 
@@ -192,6 +212,8 @@ class Snapshot:
     tasks: tuple[TaskRecord, ...]
     event_cursor: int
     latest_sequence: int
+    autonomy: str = ""
+    autonomy_policy: str = ""
 
 
 class CoreApiClient:
@@ -291,6 +313,8 @@ class CoreApiClient:
             tasks=tuple(_parse_task(item) for item in _objects(tasks, context="task")),
             event_cursor=_as_int(events, "cursor"),
             latest_sequence=_as_int(events, "latest_sequence"),
+            autonomy=str(payload.get("autonomy") or ""),
+            autonomy_policy=str(payload.get("autonomy_policy") or ""),
         )
 
     def events(self, *, after: int = 0, limit: int = DEFAULT_EVENT_PAGE) -> EventPage:
@@ -465,6 +489,186 @@ class CoreApiClient:
 
     def resident_ai_status(self) -> dict[str, Any]:
         return self._request("GET", "/resident-ai/status")
+
+    # -- permission gateway ------------------------------------------------
+
+    def permissions_state(self) -> dict[str, Any]:
+        return self._request("GET", PERMISSIONS_STATE_PATH)
+
+    def set_permissions_policy(self, policy: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(policy, dict):
+            raise CoreApiValidationError("policy must be a JSON object")
+        return self._request("POST", PERMISSIONS_POLICY_PATH, body={"policy": policy})
+
+    def list_approvals(self) -> tuple[dict[str, Any], ...]:
+        payload = self._request("GET", PERMISSIONS_APPROVALS_PATH)
+        values = payload.get("approvals")
+        if not isinstance(values, list):
+            raise CoreApiProtocolError("approvals must be a list")
+        return tuple(_objects(values, context="approval"))
+
+    def list_grants(self) -> tuple[dict[str, Any], ...]:
+        payload = self._request("GET", PERMISSIONS_GRANTS_PATH)
+        values = payload.get("grants")
+        if not isinstance(values, list):
+            raise CoreApiProtocolError("grants must be a list")
+        return tuple(_objects(values, context="grant"))
+
+    def audit_records(self, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
+        if not 1 <= limit <= 500:
+            raise CoreApiValidationError("audit limit must be between 1 and 500")
+        payload = self._request("GET", PERMISSIONS_AUDIT_PATH, query={"limit": str(int(limit))})
+        values = payload.get("audit")
+        if not isinstance(values, list):
+            raise CoreApiProtocolError("audit must be a list")
+        return tuple(_objects(values, context="audit record"))
+
+    def approve_permission(self, approval_id: str) -> dict[str, Any]:
+        identifier = _identifier(approval_id)
+        return self._request(
+            "POST",
+            f"/permissions/approvals/{quote(identifier, safe='')}/approve",
+            body={},
+        )
+
+    def deny_permission(self, approval_id: str) -> dict[str, Any]:
+        identifier = _identifier(approval_id)
+        return self._request(
+            "POST",
+            f"/permissions/approvals/{quote(identifier, safe='')}/deny",
+            body={},
+        )
+
+    def revoke_approval(self, approval_id: str) -> bool:
+        identifier = _identifier(approval_id)
+        payload = self._request(
+            "POST",
+            f"/permissions/approvals/{quote(identifier, safe='')}/revoke",
+            body={},
+        )
+        return bool(payload.get("changed", False))
+
+    def revoke_grant(self, grant_id: str) -> bool:
+        identifier = _identifier(grant_id)
+        payload = self._request(
+            "POST",
+            f"/permissions/grants/{quote(identifier, safe='')}/revoke",
+            body={},
+        )
+        return bool(payload.get("changed", False))
+
+    # -- learning pipeline -------------------------------------------------
+
+    def learning_state(self) -> dict[str, Any]:
+        return self._request("GET", LEARNING_STATE_PATH)
+
+    def learning_experiences(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(LEARNING_EXPERIENCES_PATH, "experiences")
+
+    def learning_datasets(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(LEARNING_DATASETS_PATH, "datasets")
+
+    def learning_runs(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(LEARNING_RUNS_PATH, "runs")
+
+    def learning_evaluations(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(LEARNING_EVALUATIONS_PATH, "evaluations")
+
+    def learning_promotions(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(LEARNING_PROMOTIONS_PATH, "promotions")
+
+    def learning_run(self, run_id: str) -> dict[str, Any]:
+        identifier = _identifier(run_id)
+        return self._request("GET", f"{LEARNING_RUNS_PATH}/{quote(identifier, safe='')}")
+
+    def cancel_learning_run(self, run_id: str) -> dict[str, Any]:
+        identifier = _identifier(run_id)
+        return self._request(
+            "POST",
+            f"{LEARNING_RUNS_PATH}/{quote(identifier, safe='')}/cancel",
+            body={},
+        )
+
+    def _object_list(self, path: str, key: str) -> tuple[dict[str, Any], ...]:
+        payload = self._request("GET", path)
+        values = payload.get(key)
+        if not isinstance(values, list):
+            raise CoreApiProtocolError(f"{key} must be a list")
+        return tuple(_objects(values, context=key))
+
+    # -- voice -------------------------------------------------------------
+
+    def voice_state(self) -> dict[str, Any]:
+        return self._request("GET", VOICE_STATE_PATH)
+
+    def voice_push_to_talk_start(self) -> dict[str, Any]:
+        return self._request("POST", VOICE_PTT_START_PATH, body={})
+
+    def voice_push_to_talk_stop(self) -> dict[str, Any]:
+        return self._request("POST", VOICE_PTT_STOP_PATH, body={})
+
+    def voice_submit_transcription(self, transcript: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(transcript, dict):
+            raise CoreApiValidationError("transcript must be a JSON object")
+        return self._request("POST", VOICE_SUBMIT_TRANSCRIPTION_PATH, body=transcript)
+
+    def voice_stop_speaking(self) -> dict[str, Any]:
+        return self._request("POST", VOICE_STOP_SPEAKING_PATH, body={})
+
+    # -- delegation --------------------------------------------------------
+
+    def delegation_state(self) -> dict[str, Any]:
+        return self._request("GET", DELEGATION_STATE_PATH)
+
+    def delegation_tasks(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(DELEGATION_TASKS_PATH, "tasks")
+
+    def delegation_task(self, task_id: str) -> dict[str, Any]:
+        identifier = _identifier(task_id)
+        return self._request("GET", f"{DELEGATION_TASKS_PATH}/{quote(identifier, safe='')}")
+
+    def cancel_delegation_task(self, task_id: str) -> dict[str, Any]:
+        identifier = _identifier(task_id)
+        return self._request(
+            "POST",
+            f"{DELEGATION_TASKS_PATH}/{quote(identifier, safe='')}/cancel",
+            body={},
+        )
+
+    def verify_delegation_task(self, task_id: str) -> dict[str, Any]:
+        identifier = _identifier(task_id)
+        return self._request(
+            "GET",
+            f"{DELEGATION_TASKS_PATH}/{quote(identifier, safe='')}/verification",
+        )
+
+    def submit_delegation(
+        self,
+        payload: dict[str, Any],
+        *,
+        parent_task_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise CoreApiValidationError("delegation payload must be a JSON object")
+        body = dict(payload)
+        if parent_task_id is not None:
+            body["parent_task_id"] = _identifier(parent_task_id)
+        if approval_id is not None:
+            body["approval_id"] = _identifier(approval_id)
+        return self._request("POST", DELEGATION_TASKS_PATH, body=body)
+
+    # -- gaming ------------------------------------------------------------
+
+    def gaming_state(self) -> dict[str, Any]:
+        return self._request("GET", GAMING_STATE_PATH)
+
+    def gaming_episodes(self) -> tuple[dict[str, Any], ...]:
+        return self._object_list(GAMING_EPISODES_PATH, "episodes")
+
+    def gaming_episode(self, episode_id: str) -> dict[str, Any]:
+        identifier = _identifier(episode_id)
+        return self._request("GET", f"{GAMING_EPISODES_PATH}/{quote(identifier, safe='')}")
 
     def conversations(self) -> tuple[ConversationRecord, ...]:
         payload = self._request("GET", "/conversations")

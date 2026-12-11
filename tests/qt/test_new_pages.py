@@ -48,6 +48,7 @@ def test_approvals_page_uses_real_gateway_and_approves(qtbot) -> None:
     approval = gateway.request_approval(
         capability_id="automation.execute", action="run", resource="F:\\repo", risk="high"
     )
+    gateway.decide("automation.execute", "F:\\repo", idempotency="non_idempotent")
     page = ApprovalsPage(_services_provider(permission_gateway=gateway))
     qtbot.addWidget(page)
 
@@ -55,6 +56,8 @@ def test_approvals_page_uses_real_gateway_and_approves(qtbot) -> None:
     assert "automation.execute" in text
     assert "status=pending" in text
     assert _pill_text(page) == "CONNECTED"
+    # Recent gateway decisions are visible, not just counted.
+    assert "decision=require_approval" in "\n".join(_items(page, "AuditList"))
 
     page.findChild(QListWidget, "ApprovalsList").setCurrentRow(0)
     page.findChild(QPushButton, "ApproveButton").click()
@@ -97,6 +100,9 @@ def test_approvals_page_without_gateway_is_honestly_unavailable(qtbot) -> None:
         "not connected" in label.text() for label in page.findChildren(QLabel)
     )
     assert _items(page, "ApprovalsList") == [
+        "Permission Gateway is not connected. No approvals or grants are shown."
+    ]
+    assert _items(page, "AuditList") == [
         "Permission Gateway is not connected. No approvals or grants are shown."
     ]
     for name in (

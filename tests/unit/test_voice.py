@@ -59,6 +59,28 @@ def test_quiet_hours_suppress_speech() -> None:
     assert mgr.last_error == "quiet hours"
 
 
+def test_tts_voice_selection_is_forwarded_and_used_for_speech() -> None:
+    class _Tts(MockTTSProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.selected: list[str] = []
+
+        def set_voice(self, voice: str) -> bool:
+            self.selected.append(voice)
+            return True
+
+        def available_voices(self) -> tuple[str, ...]:
+            return ("af_sarah", "am_adam")
+
+    tts = _Tts()
+    mgr = VoiceManager(stt=MockSTTProvider(), tts=tts)
+    assert mgr.available_tts_voices() == ("af_sarah", "am_adam")
+    assert mgr.set_tts_voice("am_adam") is True
+    assert mgr.settings.tts_voice == "am_adam"
+    assert mgr.speak("hello") is True
+    assert tts.selected[-1] == "am_adam"
+
+
 def test_stt_failure_leaves_text_usable() -> None:
     stt = MockSTTProvider(fail=True)
     mgr = VoiceManager(stt=stt, tts=MockTTSProvider())
@@ -73,3 +95,20 @@ def test_tts_failure_leaves_text_usable() -> None:
     mgr = VoiceManager(stt=MockSTTProvider(), tts=tts)
     assert mgr.speak("hello") is False
     assert mgr.last_error == "TTS failure"
+
+def test_tts_speed_is_forwarded_and_clamped() -> None:
+    class _Tts(MockTTSProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.speeds: list[float] = []
+
+        def set_speed(self, speed: float) -> bool:
+            self.speeds.append(speed)
+            return True
+
+    tts = _Tts()
+    mgr = VoiceManager(stt=MockSTTProvider(), tts=tts)
+    assert mgr.set_tts_speed(1.5) is True
+    assert tts.speeds[-1] == 1.5
+    assert mgr.set_tts_speed(9.0) is True
+    assert tts.speeds[-1] == 2.0

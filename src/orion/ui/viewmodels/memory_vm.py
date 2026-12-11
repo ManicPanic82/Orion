@@ -147,6 +147,7 @@ class MemoryViewModel:
         category: str = "",
         scope: str = "",
         include_superseded: bool = False,
+        auto_only: bool = False,
         limit: int = _DEFAULT_LIMIT,
     ) -> MemorySnapshot:
         if not self.is_connected:
@@ -165,6 +166,12 @@ class MemoryViewModel:
                 include_superseded=include_superseded,
                 limit=limit,
             )
+            if auto_only:
+                records = [
+                    record
+                    for record in records
+                    if str(getattr(record, "source", "")) == "auto_chat"
+                ]
             rows = tuple(self._row(record) for record in records)
             excluded = tuple(
                 sorted(str(item) for item in getattr(self._manager, "excluded_scopes", ()))
@@ -297,6 +304,21 @@ class MemoryViewModel:
         except Exception as exc:
             return f"Could not change memory capture: {exc}"
         return "Memory capture resumed." if enabled else "Memory capture paused."
+
+    def consolidate(self, threshold: float = 0.92) -> str:
+        """Supersede near-duplicate active memories and report what happened."""
+        if not self.is_connected:
+            return "Cannot consolidate: the memory store is not connected."
+        consolidator = getattr(self._manager, "consolidate", None)
+        if not callable(consolidator):
+            return "Consolidation is not supported by this memory service."
+        try:
+            superseded = int(consolidator(threshold=threshold))
+        except Exception as exc:
+            return f"Consolidation failed: {exc}"
+        if superseded:
+            return f"Consolidated {superseded} duplicate memories."
+        return "No near-duplicate memories were found."
 
     def export_to(self, destination: str | Path) -> str:
         """Write every stored memory, including deleted ones, as JSON.

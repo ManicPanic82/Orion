@@ -10,6 +10,7 @@ or approved roots after construction.
 from __future__ import annotations
 
 import threading
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -81,7 +82,9 @@ class AutomationService:
             permission_gateway=config.permission_gateway,
         )
         self._profiles: dict[str, CommandProfile] = {}
-        self._audit: list[AutomationAudit] = []
+        # Bounded: this is an in-memory display/audit trail, not a durable
+        # record (the permission gateway's SQLite audit is authoritative).
+        self._audit: deque[AutomationAudit] = deque(maxlen=1000)
         self._lock = threading.RLock()
         for profile in config.profiles:
             self.register_profile(profile)

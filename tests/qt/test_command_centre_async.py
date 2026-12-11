@@ -6,6 +6,7 @@ import threading
 
 from PySide6.QtWidgets import QLabel, QPushButton
 
+from orion.mock.state_provider import MockStateProvider
 from orion.state.models import (
     AppSnapshot,
     CommandResult,
@@ -143,6 +144,24 @@ def test_approval_controls_review_plan_on_worker(qtbot) -> None:
     )
 
 
+def test_simulated_task_exposes_a_working_cancel_control(qtbot) -> None:
+    provider = MockStateProvider()
+    page = CommandCentrePage(CommandCentreViewModel(provider, ConsoleViewModel()))
+    qtbot.addWidget(page)
+    submitted = provider.submit_command("something", "req-1")
+    page.refresh()
+
+    button = page.cancel_button(submitted.task_id)
+    assert button is not None
+    assert button.isHidden() is False
+    button.click()
+
+    qtbot.waitUntil(
+        lambda: provider.snapshot().tasks[0].state is TaskState.CANCELLED,
+        timeout=5_000,
+    )
+
+
 # -- push events -----------------------------------------------------------
 
 
@@ -187,3 +206,34 @@ def test_command_centre_keeps_bounded_poll_without_push_support(qtbot) -> None:
     qtbot.addWidget(page)
 
     assert page._timer.isActive() is True
+
+
+def test_refresh_survives_a_dead_provider(qtbot) -> None:
+    class BrokenProvider(BlockingProvider):
+        def snapshot(self):
+            raise RuntimeError("core is gone")
+
+    page = CommandCentrePage(CommandCentreViewModel(BrokenProvider(), ConsoleViewModel()))
+    qtbot.addWidget(page)
+
+    page.refresh()
+
+    assert "Core unavailable" in page.result_text()
+    assert "core is gone" in page.result_text()
+
+
+def test_bounded_tasks_keeps_the_recent_window_and_active_tasks() -> None:
+    from orion.ui.pages.command_centre import RENDERED_TASK_LIMIT, bounded_tasks
+
+    completed = tuple(
+        TaskSummary(f"task-{index:04d}", f"task {index}", TaskState.COMPLETED)
+        for index in range(RENDERED_TASK_LIMIT + 5)
+    )
+    active = TaskSummary("task-active", "waiting", TaskState.AWAITING_APPROVAL)
+
+    bounded = bounded_tasks((active, *completed))
+
+    assert len(bounded) == RENDERED_TASK_LIMIT + 1
+    assert bounded[0].task_id == "task-active"
+    assert bounded[1].task_id == "task-0005"
+    assert bounded[-1].task_id == f"task-{RENDERED_TASK_LIMIT + 4:04d}"

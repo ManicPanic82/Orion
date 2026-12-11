@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from orion.capabilities import CapabilityRegistry, register_mock_capabilities
 from orion.capabilities.executor import CapabilityExecutor
+from orion.capabilities.models import Capability, IdempotencyClass
 from orion.capabilities.permissions import MockPermissionGateway
 
 
@@ -145,3 +148,50 @@ def test_read_only_capability_with_required_scope_needs_grant() -> None:
     )
     allowed = executor.execute(step)
     assert allowed["success"] is True
+
+
+def test_registration_rejects_unsupported_schema_keywords() -> None:
+    with pytest.raises(ValueError, match="unsupported schema keywords"):
+        Capability(
+            capability_id="bad-schema",
+            idempotency=IdempotencyClass.READ_ONLY,
+            output_schema={"type": "object", "types": {"x": str}},
+        )
+
+
+def test_registration_rejects_schema_without_type() -> None:
+    with pytest.raises(ValueError, match="unsupported type"):
+        Capability(
+            capability_id="bad-schema",
+            idempotency=IdempotencyClass.READ_ONLY,
+            input_schema={"required": ["x"]},
+        )
+
+
+def test_registration_rejects_nested_invalid_schema() -> None:
+    with pytest.raises(ValueError, match="minLenght"):
+        Capability(
+            capability_id="bad-schema",
+            idempotency=IdempotencyClass.READ_ONLY,
+            input_schema={
+                "type": "object",
+                "properties": {"x": {"type": "string", "minLenght": 1}},
+            },
+        )
+
+
+def test_registration_accepts_the_supported_schema_subset() -> None:
+    capability = Capability(
+        capability_id="good-schema",
+        idempotency=IdempotencyClass.READ_ONLY,
+        input_schema={
+            "type": "object",
+            "properties": {"x": {"type": "string"}},
+            "required": ["x"],
+        },
+        output_schema={
+            "type": "object",
+            "properties": {"y": {"type": "array", "items": {"type": "integer"}}},
+        },
+    )
+    assert capability.capability_id == "good-schema"

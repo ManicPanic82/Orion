@@ -53,6 +53,7 @@ __all__ = [
     "ProviderConfigurationStore",
     "ProviderDescriptor",
     "ProviderMode",
+    "WebProviderConfig",
 ]
 
 SCHEMA_VERSION = 4
@@ -61,6 +62,12 @@ _MAX_TEXT_LENGTH = 512
 _MAX_ENTRIES = 256
 _MAX_LLAMA_CONTEXT = 1_048_576
 _MAX_LLAMA_ARGS = 64
+_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
+
+
+def _domain_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
 
 _DESCRIPTOR_KEYS = ("label", "backend", "path", "endpoint", "model", "api_key_env")
 _PROVIDER_KEYS = ("model_host", "voice_stt", "voice_tts", "delegation", "gaming")
@@ -70,6 +77,7 @@ _TOP_LEVEL_KEYS = (
     *_PROVIDER_KEYS,
     "automation",
     "filesystem",
+    "web",
     "llama_cpp",
 )
 
@@ -370,6 +378,59 @@ class FilesystemProviderConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class WebProviderConfig:
+    """Optional domain policy for web research capabilities.
+
+    Entries are bare lowercase domains and match the host or any subdomain.
+    ``denied_domains`` always wins. A non-empty ``allowed_domains`` restricts
+    page fetches and filters search results to those domains; empty lists leave
+    the SSRF guard as the only restriction.
+    """
+
+    allowed_domains: tuple[str, ...] = ()
+    denied_domains: tuple[str, ...] = ()
+
+    def validate(self, prefix: str, problems: list[str]) -> None:
+        for name, values in (
+            ("allowed_domains", self.allowed_domains),
+            ("denied_domains", self.denied_domains),
+        ):
+            _validate_entries(values, f"{prefix}.{name}", problems)
+            for value in values:
+                if not _DOMAIN_RE.match(value):
+                    problems.append(f"{prefix}.{name}: {value!r} is not a bare lowercase domain")
+
+    def permits(self, host: str) -> bool:
+        normalized = str(host or "").strip().lower().rstrip(".")
+        if any(_domain_matches(normalized, domain) for domain in self.denied_domains):
+            return False
+        if self.allowed_domains:
+            return any(_domain_matches(normalized, domain) for domain in self.allowed_domains)
+        return True
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {
+            "allowed_domains": list(self.allowed_domains),
+            "denied_domains": list(self.denied_domains),
+        }
+
+    @classmethod
+    def from_dict(
+        cls, raw: Mapping[str, Any], prefix: str, problems: list[str]
+    ) -> WebProviderConfig:
+        section = _section(raw, prefix, problems)
+        _reject_unknown_keys(section, ("allowed_domains", "denied_domains"), prefix, problems)
+        return cls(
+            allowed_domains=_plain_strings(
+                section, "allowed_domains", f"{prefix}.allowed_domains", problems
+            ),
+            denied_domains=_plain_strings(
+                section, "denied_domains", f"{prefix}.denied_domains", problems
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderConfiguration:
     """The complete versioned provider-selection document."""
 
@@ -382,6 +443,7 @@ class ProviderConfiguration:
     gaming: ProviderDescriptor = field(default_factory=ProviderDescriptor)
     automation: AutomationProviderConfig = field(default_factory=AutomationProviderConfig)
     filesystem: FilesystemProviderConfig = field(default_factory=FilesystemProviderConfig)
+    web: WebProviderConfig = field(default_factory=WebProviderConfig)
     llama_cpp: LlamaServerProviderConfig = field(default_factory=LlamaServerProviderConfig)
 
     def validate(self) -> list[str]:
@@ -412,6 +474,10 @@ class ProviderConfiguration:
             problems.append("filesystem: expected a filesystem provider configuration")
         else:
             self.filesystem.validate("filesystem", problems)
+        if not isinstance(self.web, WebProviderConfig):
+            problems.append("web: expected a web provider configuration")
+        else:
+            self.web.validate("web", problems)
         if not isinstance(self.llama_cpp, LlamaServerProviderConfig):
             problems.append("llama_cpp: expected a llama.cpp server configuration")
         else:
@@ -426,6 +492,7 @@ class ProviderConfiguration:
             **{key: getattr(self, key).to_dict() for key in _PROVIDER_KEYS},
             "automation": self.automation.to_dict(),
             "filesystem": self.filesystem.to_dict(),
+            "web": self.web.to_dict(),
             "llama_cpp": self.llama_cpp.to_dict(),
         }
 
@@ -467,6 +534,7 @@ class ProviderConfiguration:
             **{key: ProviderDescriptor.from_dict(raw, key, problems) for key in _PROVIDER_KEYS},
             automation=AutomationProviderConfig.from_dict(raw, "automation", problems),
             filesystem=FilesystemProviderConfig.from_dict(raw, "filesystem", problems),
+            web=WebProviderConfig.from_dict(raw, "web", problems),
             llama_cpp=LlamaServerProviderConfig.from_dict(raw, "llama_cpp", problems),
         )
         problems.extend(config.validate())
@@ -628,6 +696,24 @@ def _strings(
         _validate_text(value, item_name, problems)
         if isinstance(value, str) and _validate_absolute_path(value, item_name, problems):
             result.append(value)
+    return tuple(result)
+
+
+def _plain_strings(
+    section: Mapping[str, Any], key: str, field_name: str, problems: list[str]
+) -> tuple[str, ...]:
+    if key not in section:
+        return ()
+    values = section[key]
+    _validate_entries(values, field_name, problems)
+    if not isinstance(values, (list, tuple)) or isinstance(values, (str, bytes)):
+        return ()
+    result: list[str] = []
+    for index, value in enumerate(values):
+        item_name = f"{field_name}[{index}]"
+        _validate_text(value, item_name, problems)
+        if isinstance(value, str) and value.strip():
+            result.append(value.strip().lower())
     return tuple(result)
 
 

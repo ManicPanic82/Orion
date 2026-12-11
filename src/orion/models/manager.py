@@ -8,7 +8,8 @@ from typing import Any
 
 from orion.models.compatibility import validate_profile
 from orion.models.errors import ModelLoadError, ProfileNotFoundError
-from orion.models.host import MockModelHost, ModelHost
+from orion.models.host import ModelHost
+from orion.models.host_standby import StandbyModelHost
 from orion.models.profile import BaseModelRef, ModelProfile
 from orion.models.repository import InMemoryProfileRepository, ProfileRepository
 from orion.models.state import ModelLoadState, ModelManagerStatus
@@ -25,7 +26,9 @@ class ModelManager:
         model_root: Any = None,
         approved_roots: Iterable[Any] | None = None,
     ) -> None:
-        self._host: ModelHost = host if host is not None else MockModelHost()
+        # Fail closed: no host means no inference, not a simulated success.
+        # A mock host must be injected explicitly (tests, mock-first demos).
+        self._host: ModelHost = host if host is not None else StandbyModelHost()
         self._repository: ProfileRepository = (
             repository if repository is not None else InMemoryProfileRepository()
         )

@@ -3,7 +3,8 @@
 The window is a client of a :class:`orion.state.provider.StateProvider`. It owns
 presentation, navigation, and preference persistence only. It holds no task,
 model, or permission logic; every piece of assistant state it renders arrives from
-the provider, which is explicitly mock in Phase 1.
+the provider (Core-backed in the shipped application, or an explicitly labelled
+mock in tests and offline demos).
 
 Lifecycle (ADR-009): closing the window hides it to the notification area. Only
 the tray's Quit action or Ctrl+Q ends the process. When no system tray exists the
@@ -16,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -63,16 +64,47 @@ from orion.ui.viewmodels.command_centre_vm import CommandCentreViewModel
 from orion.ui.viewmodels.console_vm import ConsoleViewModel
 from orion.ui.viewmodels.resident_ai_vm import ResidentAIViewModel
 from orion.ui.viewmodels.resident_ai_voice_vm import ResidentAIVoiceViewModel
+from orion.ui.viewmodels.service_lookup import (
+    VOICE_SERVICE_NAMES,
+    service_from_services,
+    services_from_provider,
+)
 from orion.ui.widgets.mock_badge import MockBadge
 from orion.ui.widgets.nav_item import NavItem
 
-__all__ = ["MainWindow"]
+__all__ = ["MainWindow", "apply_persisted_voice"]
 
 log = logging.getLogger(__name__)
 
 _NAV_WIDTH = 236
 _MIN_WIDTH = 1100
 _MIN_HEIGHT = 720
+
+
+def apply_persisted_voice(provider: object, settings: Settings) -> bool:
+    """Restore the saved TTS voice and push-to-talk hotkey on the voice service."""
+    voice_manager = service_from_services(services_from_provider(provider), VOICE_SERVICE_NAMES)
+    applied = False
+    setter = getattr(voice_manager, "set_tts_voice", None)
+    if callable(setter):
+        try:
+            applied = bool(setter(settings.voice.tts_voice))
+        except Exception:
+            log.debug("could not apply the persisted TTS voice", exc_info=True)
+    speed_setter = getattr(voice_manager, "set_tts_speed", None)
+    if callable(speed_setter):
+        try:
+            speed_setter(settings.voice.tts_speed)
+        except Exception:
+            log.debug("could not apply the persisted speaking speed", exc_info=True)
+    hotkey = settings.voice.push_to_talk_hotkey
+    configure = getattr(voice_manager, "configure_hotkey", None)
+    if hotkey and callable(configure):
+        try:
+            configure(hotkey)
+        except Exception:
+            log.debug("could not register the persisted push-to-talk hotkey", exc_info=True)
+    return applied
 
 
 class MainWindow(QMainWindow):
@@ -97,6 +129,7 @@ class MainWindow(QMainWindow):
         self._console = ConsoleViewModel()
         self._command_vm = CommandCentreViewModel(self._provider, self._console)
         self._shutdown_requested = False
+        self._apply_persisted_voice()
 
         self._nav_buttons: dict[str, NavItem] = {}
         self._pages: dict[str, QWidget] = {}
@@ -124,6 +157,9 @@ class MainWindow(QMainWindow):
         shortcut.activated.connect(self.request_quit)
 
     # -- construction -----------------------------------------------------
+
+    def _apply_persisted_voice(self) -> None:
+        apply_persisted_voice(self._provider, self._settings)
 
     def _build_ui(self) -> None:
         central = QWidget(self)
@@ -160,12 +196,17 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         status = self.statusBar()
+        self._startup_label = QLabel("", status)
+        self._startup_label.setObjectName("StartupStatusLabel")
+        self._startup_label.setProperty("role", "muted")
+        status.addPermanentWidget(self._startup_label)
         badge = MockBadge(status)
-        # Show the MOCK marker only when the provider actually uses mock
-        # components; a real provider must not be labelled as simulated.
-        badge.setVisible(bool(getattr(self._provider, "is_mock", False)))
+        badge.setObjectName("StatusBarMockBadge")
         self._mock_badge = badge
         status.addPermanentWidget(badge)
+        # Show the MOCK marker only when the provider actually uses mock
+        # components; a real provider must not be labelled as simulated.
+        self._refresh_mock_badges()
         version = QLabel(f"v{__version__} · {PHASE_LABEL}", status)
         version.setProperty("role", "muted")
         status.addPermanentWidget(version)
@@ -207,7 +248,10 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
 
-        layout.addWidget(MockBadge(rail))
+        nav_badge = MockBadge(rail)
+        nav_badge.setObjectName("NavMockBadge")
+        self._nav_mock_badge = nav_badge
+        layout.addWidget(nav_badge)
 
         phase = QLabel(PHASE_LABEL, rail)
         phase.setProperty("role", "muted")
@@ -218,6 +262,28 @@ class MainWindow(QMainWindow):
         return rail
 
     def _build_pages(self) -> None:
+        """Register page factories; pages are constructed on first navigation.
+
+        Eager construction made every launch compose all fifteen pages,
+        including System Monitor's PowerShell inventory and Resident AI's
+        conversation bootstrap, even when the user never opened them.
+        """
+        self._page_factories: dict[str, Callable[[], QWidget]] = {
+            nav.id: (lambda page_id=nav.id: self._create_page(page_id)) for nav in DESTINATIONS
+        }
+
+    def _ensure_page(self, page_id: str) -> QWidget:
+        if page_id not in self._page_factories:
+            page_id = DEFAULT_PAGE_ID
+        page = self._pages.get(page_id)
+        if page is None:
+            page = self._page_factories[page_id]()
+            self._stack.addWidget(page)
+            self._pages[page_id] = page
+        return page
+
+    def _create_page(self, page_id: str) -> QWidget:
+        nav_destination = destination(page_id)
         # A remote provider deliberately refuses direct service access; that
         # must not abort window construction.
         try:
@@ -238,9 +304,13 @@ class MainWindow(QMainWindow):
             )
 
         for nav_destination in DESTINATIONS:
+            if nav_destination.id != page_id:
+                continue
             page: QWidget
             if nav_destination.id == "command_centre":
-                page = CommandCentrePage(self._command_vm, self._stack)
+                command_page = CommandCentrePage(self._command_vm, self._stack)
+                command_page.startup_status_changed.connect(self._on_startup_status)
+                page = command_page
             elif nav_destination.id == "settings":
                 page = SettingsPage(
                     self._store,
@@ -304,15 +374,27 @@ class MainWindow(QMainWindow):
                     else _unavailable_or(nav_destination.id)
                 )
             elif nav_destination.id == "experience_learning":
-                page = (
-                    ExperienceLearningPage(
+                if services is not None:
+                    page = ExperienceLearningPage(
                         services.experience_recorder,
                         services.learning_manager,
                         parent=self._stack,
                     )
-                    if services is not None
-                    else _unavailable_or(nav_destination.id)
-                )
+                elif remote_mode and getattr(self._provider, "client", None) is not None:
+                    from orion.ui.remote_learning import (
+                        RemoteExperienceRecorder,
+                        RemoteLearningGateway,
+                    )
+
+                    client = self._provider.client
+                    page = ExperienceLearningPage(
+                        RemoteExperienceRecorder(client),
+                        RemoteLearningGateway(client),
+                        parent=self._stack,
+                        remote=True,
+                    )
+                else:
+                    page = _unavailable_or(nav_destination.id)
             elif nav_destination.id == "approvals":
                 page = ApprovalsPage(self._provider, parent=self._stack)
             elif nav_destination.id == "automation":
@@ -320,41 +402,76 @@ class MainWindow(QMainWindow):
             elif nav_destination.id == "workflows":
                 page = WorkflowsPage(self._provider, parent=self._stack)
             elif nav_destination.id == "voice":
-                page = (
-                    VoicePage(self._provider, parent=self._stack)
-                    if services is not None
-                    else _unavailable_or(nav_destination.id)
-                )
+                if services is not None:
+                    page = VoicePage(self._provider, parent=self._stack)
+                elif remote_mode and getattr(self._provider, "client", None) is not None:
+                    from orion.ui.remote_voice import (
+                        RemoteVoiceManager,
+                        RemoteVoiceServices,
+                    )
+                    from orion.ui.viewmodels.voice_vm import VoiceViewModel
+
+                    remote = RemoteVoiceManager(self._provider.client)
+                    page = VoicePage(
+                        view_model=VoiceViewModel(RemoteVoiceServices(remote)),
+                        parent=self._stack,
+                    )
+                else:
+                    page = _unavailable_or(nav_destination.id)
             elif nav_destination.id == "delegation":
-                page = (
-                    DelegationPage(self._provider, parent=self._stack)
-                    if services is not None
-                    else _unavailable_or(nav_destination.id)
-                )
+                if services is not None:
+                    page = DelegationPage(self._provider, parent=self._stack)
+                elif remote_mode and getattr(self._provider, "client", None) is not None:
+                    from orion.ui.remote_delegation import (
+                        RemoteDelegationManager,
+                        RemoteDelegationServices,
+                    )
+                    from orion.ui.viewmodels.delegation_vm import DelegationViewModel
+
+                    remote = RemoteDelegationManager(self._provider.client)
+                    page = DelegationPage(
+                        view_model=DelegationViewModel(RemoteDelegationServices(remote)),
+                        parent=self._stack,
+                    )
+                else:
+                    page = _unavailable_or(nav_destination.id)
             elif nav_destination.id == "gaming":
-                page = (
-                    GamingPage(self._provider, parent=self._stack)
-                    if services is not None
-                    else _unavailable_or(nav_destination.id)
-                )
+                if services is not None:
+                    page = GamingPage(self._provider, parent=self._stack)
+                elif remote_mode and getattr(self._provider, "client", None) is not None:
+                    from orion.ui.remote_gaming import (
+                        RemoteGamingManager,
+                        RemoteGamingServices,
+                    )
+                    from orion.ui.viewmodels.gaming_vm import GamingViewModel
+
+                    remote = RemoteGamingManager(self._provider.client)
+                    page = GamingPage(
+                        view_model=GamingViewModel(RemoteGamingServices(remote, remote.session)),
+                        parent=self._stack,
+                    )
+                else:
+                    page = _unavailable_or(nav_destination.id)
             else:
                 page = PlannedPage(nav_destination, self._stack)
-            self._stack.addWidget(page)
-            self._pages[nav_destination.id] = page
+            return page
+        raise KeyError(f"unknown destination: {page_id}")
 
     # -- navigation -------------------------------------------------------
 
     def _show_page(self, page_id: str, *, persist: bool = True) -> None:
-        if page_id not in self._pages:
+        if page_id not in self._page_factories:
             page_id = DEFAULT_PAGE_ID
-
-        current = self._pages[page_id]
+        current = self._ensure_page(page_id)
         self._stack.setCurrentWidget(current)
         # Pages are constructed once and reused. Refresh on activation so that
         # work performed elsewhere in the app is visible when the user returns.
         refresh = getattr(current, "refresh", None)
         if callable(refresh):
             refresh()
+        # Provider state can change after construction (a remote Core connects,
+        # a model loads or fails), so re-evaluate the MOCK markers on activation.
+        self._refresh_mock_badges()
 
         button = self._nav_buttons.get(page_id)
         if button is not None and not button.isChecked():
@@ -369,6 +486,38 @@ class MainWindow(QMainWindow):
         """Navigate to a destination by id. Unknown ids fall back to Command Centre."""
         self._show_page(page_id)
 
+    def _provider_is_mock(self) -> bool:
+        """Whether the provider reports mock components.
+
+        A remote provider may need to query Core to answer; an unreachable or
+        partially wired provider must never crash window construction or
+        navigation, and must never be labelled MOCK by default.
+        """
+        try:
+            return bool(getattr(self._provider, "is_mock", False))
+        except Exception:  # noqa: BLE001 - presentation must survive a dead provider
+            return False
+
+    def _refresh_mock_badges(self) -> None:
+        mock = self._provider_is_mock()
+        for badge in (self._mock_badge, self._nav_mock_badge):
+            badge.setVisible(mock)
+
+    def _on_startup_status(self, text: str) -> None:
+        """Show real Core startup progress in the status bar."""
+        self._startup_label.setText(text)
+        if text.startswith(("Orion Core ready", "Orion Core unavailable")):
+            QTimer.singleShot(5000, lambda expected=text: self._clear_startup_status(expected))
+
+    def _clear_startup_status(self, expected: str) -> None:
+        # The window (and its status bar) may already be destroyed when the
+        # delayed clear fires, e.g. a short-lived test window.
+        try:
+            if self._startup_label.text() == expected:
+                self._startup_label.clear()
+        except RuntimeError:
+            return
+
     def current_page_id(self) -> str:
         current = self._stack.currentWidget()
         for page_id, page in self._pages.items():
@@ -380,7 +529,13 @@ class MainWindow(QMainWindow):
         return self._nav_buttons[page_id]
 
     def page(self, page_id: str) -> QWidget:
-        return self._pages[page_id]
+        if page_id not in self._page_factories:
+            raise KeyError(page_id)
+        return self._ensure_page(page_id)
+
+    def built_page_ids(self) -> tuple[str, ...]:
+        """Destinations constructed so far, in construction order."""
+        return tuple(self._pages)
 
     @property
     def provider(self) -> StateProvider:
@@ -388,8 +543,13 @@ class MainWindow(QMainWindow):
         return self._provider
 
     def start_provider(self) -> None:
-        """Connect to Core through the Command Centre's background worker."""
-        page = self._pages.get("command_centre")
+        """Connect to Core through the Command Centre's background worker.
+
+        Command Centre drives the connection worker, so it must exist even when
+        the user's last active page was a different destination: a lazy page must
+        never mean a lazy Core.
+        """
+        page = self._ensure_page("command_centre")
         starter = getattr(page, "start_provider", None)
         if callable(starter):
             starter()

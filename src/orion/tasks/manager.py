@@ -57,6 +57,16 @@ _TERMINAL_STATES = frozenset(
     }
 )
 
+#: Non-terminal tasks can still need approval, cancellation or inspection, so
+#: they are always part of a snapshot even when outside the recent window.
+_ACTIVE_TASK_STATES = frozenset(TaskState) - _TERMINAL_STATES
+
+#: How many recent tasks a snapshot carries. The task ledger is durable and
+#: unbounded, and both serialization and the Command Centre's widget list grow
+#: linearly (rendering superlinearly) with it. Older history stays available in
+#: the task store and through task-specific API operations.
+SNAPSHOT_TASK_LIMIT = 50
+
 
 if TYPE_CHECKING:
     from orion.core.events import EventStream
@@ -70,6 +80,7 @@ class TaskManager:
         repository: TaskRepository | None = None,
         events: EventStream | None = None,
         db_path: str | Path | None = None,
+        autonomy_policy: Any = None,
     ) -> None:
         # Import at call time, not module scope: importing orion.core.events
         # initialises the orion.core package, whose composition root imports the
@@ -91,10 +102,20 @@ class TaskManager:
         self._cancellations: dict[str, threading.Event] = {}
         self._active: set[str] = set()
         self._lock = threading.RLock()
+        # Enforced at plan time: step budget and the summed step timeouts.
+        self._autonomy_policy = autonomy_policy
 
     @property
     def events(self) -> EventStream:
         return self._events
+
+    @property
+    def autonomy_policy(self) -> Any:
+        return self._autonomy_policy
+
+    def set_autonomy_policy(self, policy: Any) -> None:
+        """Apply a policy change to plan-time limit enforcement."""
+        self._autonomy_policy = policy
 
     def create_objective(
         self, request: str, *, metadata: dict[str, Any] | None = None
@@ -138,6 +159,15 @@ class TaskManager:
 
     def list_tasks(self) -> list[Task]:
         return self._repository.list()
+
+    def list_snapshot_tasks(self, limit: int = SNAPSHOT_TASK_LIMIT) -> list[Task]:
+        """Recent tasks plus every non-terminal one, oldest first.
+
+        The durable ledger is unbounded, so a snapshot must not read or
+        serialize all of it. The repository narrows the read to the window,
+        which keeps the parse cost bounded as history grows.
+        """
+        return self._repository.list_window(limit=limit, active_states=_ACTIVE_TASK_STATES)
 
     def cancel_task(self, task_id: str) -> Task:
         with self._lock:
@@ -605,17 +635,16 @@ class TaskManager:
         """Generate a revised plan based on the recovery assessment.
 
         Preserves completed steps and generates new steps for failed/uncertain
-        steps. Uses the deterministic MockPlanner or a test double.
+        steps. Uses the deterministic real planner and the real capability set.
         """
-        from orion.agent.planner import MockPlanner
+        from orion.agent.planner import RulesPlanner
 
         # Get available capabilities
+        from orion.capabilities.real import register_real_capabilities
         from orion.capabilities.registry import CapabilityRegistry
 
         registry = CapabilityRegistry()
-        from orion.capabilities.mock import register_mock_capabilities
-
-        register_mock_capabilities(registry)
+        register_real_capabilities(registry)
         available = registry.list_ids()
 
         # Create a simple objective from the original request
@@ -624,7 +653,7 @@ class TaskManager:
         objective = Objective(request=task.request or task.title or "")
 
         # Plan the objective
-        planner = MockPlanner()
+        planner = RulesPlanner()
         planned = planner.plan(objective, available)
 
         # Convert planner output to TaskStep objects, preserving completed work
@@ -718,6 +747,15 @@ class TaskManager:
         After setting the plan, the task transitions to AWAITING_APPROVAL
         so it can be reviewed and approved before execution.
         """
+        if self._autonomy_policy is not None:
+            from orion.autonomy import evaluate_limits
+
+            estimated_duration = int(
+                sum(float(getattr(step, "timeout_s", 0) or 0) for step in steps)
+            )
+            allowed, reason = evaluate_limits(self._autonomy_policy, len(steps), estimated_duration)
+            if not allowed:
+                raise TaskOperationError(f"autonomy policy rejected the plan: {reason}")
         with self._lock:
             task = self._repository.get(task_id)
             for step in steps:

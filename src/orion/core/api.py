@@ -65,6 +65,26 @@ SNAPSHOT_PATH = "/snapshot"
 EVENTS_PATH = "/events"
 EVENTS_STREAM_PATH = "/events/stream"
 OBJECTIVES_PATH = "/objectives"
+PERMISSIONS_STATE_PATH = "/permissions/state"
+PERMISSIONS_POLICY_PATH = "/permissions/policy"
+PERMISSIONS_APPROVALS_PATH = "/permissions/approvals"
+PERMISSIONS_GRANTS_PATH = "/permissions/grants"
+PERMISSIONS_AUDIT_PATH = "/permissions/audit"
+LEARNING_STATE_PATH = "/learning/state"
+LEARNING_EXPERIENCES_PATH = "/learning/experiences"
+LEARNING_DATASETS_PATH = "/learning/datasets"
+LEARNING_RUNS_PATH = "/learning/runs"
+LEARNING_EVALUATIONS_PATH = "/learning/evaluations"
+LEARNING_PROMOTIONS_PATH = "/learning/promotions"
+VOICE_STATE_PATH = "/voice/state"
+VOICE_PTT_START_PATH = "/voice/push-to-talk/start"
+VOICE_PTT_STOP_PATH = "/voice/push-to-talk/stop"
+VOICE_SUBMIT_TRANSCRIPTION_PATH = "/voice/submit-transcription"
+VOICE_STOP_SPEAKING_PATH = "/voice/stop-speaking"
+DELEGATION_STATE_PATH = "/delegation/state"
+DELEGATION_TASKS_PATH = "/delegation/tasks"
+GAMING_STATE_PATH = "/gaming/state"
+GAMING_EPISODES_PATH = "/gaming/episodes"
 ALLOWED_PATHS: frozenset[str] = frozenset(
     {
         HEALTH_PATH,
@@ -82,6 +102,36 @@ ALLOWED_PATHS: frozenset[str] = frozenset(
         "/conversations/{id}/messages",
         "/conversations/{id}/cancel",
         "/resident-ai/status",
+        PERMISSIONS_STATE_PATH,
+        PERMISSIONS_POLICY_PATH,
+        PERMISSIONS_APPROVALS_PATH,
+        PERMISSIONS_GRANTS_PATH,
+        PERMISSIONS_AUDIT_PATH,
+        "/permissions/approvals/{id}/approve",
+        "/permissions/approvals/{id}/deny",
+        "/permissions/approvals/{id}/revoke",
+        "/permissions/grants/{id}/revoke",
+        LEARNING_STATE_PATH,
+        LEARNING_EXPERIENCES_PATH,
+        LEARNING_DATASETS_PATH,
+        LEARNING_RUNS_PATH,
+        LEARNING_EVALUATIONS_PATH,
+        LEARNING_PROMOTIONS_PATH,
+        "/learning/runs/{id}",
+        "/learning/runs/{id}/cancel",
+        VOICE_STATE_PATH,
+        VOICE_PTT_START_PATH,
+        VOICE_PTT_STOP_PATH,
+        VOICE_SUBMIT_TRANSCRIPTION_PATH,
+        VOICE_STOP_SPEAKING_PATH,
+        DELEGATION_STATE_PATH,
+        DELEGATION_TASKS_PATH,
+        "/delegation/tasks/{id}",
+        "/delegation/tasks/{id}/cancel",
+        "/delegation/tasks/{id}/verification",
+        GAMING_STATE_PATH,
+        GAMING_EPISODES_PATH,
+        "/gaming/episodes/{id}",
     }
 )
 
@@ -93,6 +143,14 @@ _OBJECTIVE_REJECT_RE = re.compile(r"/objectives/([^/]+)/reject")
 _CONVERSATION_RE = re.compile(r"/conversations/([^/]+)")
 _CONVERSATION_MESSAGES_RE = re.compile(r"/conversations/([^/]+)/messages")
 _CONVERSATION_CANCEL_RE = re.compile(r"/conversations/([^/]+)/cancel")
+_APPROVAL_ACTION_RE = re.compile(r"/permissions/approvals/([^/]+)/(approve|deny|revoke)")
+_GRANT_REVOKE_RE = re.compile(r"/permissions/grants/([^/]+)/revoke")
+_LEARNING_RUN_RE = re.compile(r"/learning/runs/([^/]+)")
+_LEARNING_RUN_CANCEL_RE = re.compile(r"/learning/runs/([^/]+)/cancel")
+_DELEGATION_TASK_RE = re.compile(r"/delegation/tasks/([^/]+)")
+_DELEGATION_TASK_CANCEL_RE = re.compile(r"/delegation/tasks/([^/]+)/cancel")
+_DELEGATION_TASK_VERIFICATION_RE = re.compile(r"/delegation/tasks/([^/]+)/verification")
+_GAMING_EPISODE_RE = re.compile(r"/gaming/episodes/([^/]+)")
 
 
 class ApiError(Exception):
@@ -182,8 +240,15 @@ class OrionApiServer(ThreadingHTTPServer):
         self._stop_streams.clear()
         self._serving.clear()
         self._listening = True
+        # The stdlib serve loop only invokes service_actions() (and checks the
+        # shutdown flag) after select() returns, so the default 0.5 s poll
+        # interval adds ~0.5 s to both start() and stop(). A short interval
+        # keeps those latencies bounded without measurable idle CPU cost.
         self._thread = threading.Thread(
-            target=self.serve_forever, name="orion-core-api", daemon=True
+            target=self.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            name="orion-core-api",
+            daemon=True,
         )
         self._thread.start()
         if not self._serving.wait(timeout=2.0):
@@ -265,6 +330,104 @@ class _HealthHandler(BaseHTTPRequestHandler):
                 core = self._require_core()
                 self._send_json(200, core.resident_ai_status())
                 return
+            if path == PERMISSIONS_STATE_PATH:
+                core = self._require_core()
+                self._send_json(200, core.permissions_state_payload())
+                return
+            if path == PERMISSIONS_APPROVALS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"approvals": core.approvals_payload()})
+                return
+            if path == PERMISSIONS_GRANTS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"grants": core.grants_payload()})
+                return
+            if path == PERMISSIONS_AUDIT_PATH:
+                core = self._require_core()
+                query = parse_qs(urlsplit(self.path).query)
+                raw_limit = query.get("limit", ["50"])[0]
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError) as error:
+                    raise ApiError(400, "invalid_query") from error
+                if not 1 <= limit <= 500:
+                    raise ApiError(400, "invalid_query")
+                self._send_json(200, {"audit": core.audit_payload(limit)})
+                return
+            if path == LEARNING_STATE_PATH:
+                core = self._require_core()
+                self._send_json(200, core.learning_state_payload())
+                return
+            if path == VOICE_STATE_PATH:
+                core = self._require_core()
+                self._send_json(200, core.voice_state_payload())
+                return
+            if path == DELEGATION_STATE_PATH:
+                core = self._require_core()
+                self._send_json(200, core.delegation_state_payload())
+                return
+            if path == DELEGATION_TASKS_PATH:
+                core = self._require_core()
+                self._send_json(
+                    200, {"tasks": self._delegation_call(core.delegation_tasks_payload)}
+                )
+                return
+            match = _DELEGATION_TASK_VERIFICATION_RE.fullmatch(path)
+            if match is not None:
+                core = self._require_core()
+                self._send_json(
+                    200, self._delegation_call(core.verify_delegation_task, match.group(1))
+                )
+                return
+            match = _DELEGATION_TASK_RE.fullmatch(path)
+            if match is not None:
+                core = self._require_core()
+                self._send_json(
+                    200, self._delegation_call(core.delegation_task_payload, match.group(1))
+                )
+                return
+            if path == GAMING_STATE_PATH:
+                core = self._require_core()
+                self._send_json(200, core.gaming_state_payload())
+                return
+            if path == GAMING_EPISODES_PATH:
+                core = self._require_core()
+                self._send_json(200, {"episodes": core.gaming_episodes_payload()})
+                return
+            match = _GAMING_EPISODE_RE.fullmatch(path)
+            if match is not None:
+                core = self._require_core()
+                try:
+                    payload = core.gaming_episode_payload(match.group(1))
+                except KeyError as error:
+                    raise ApiError(404, "gaming_episode_not_found") from error
+                self._send_json(200, payload)
+                return
+            if path == LEARNING_EXPERIENCES_PATH:
+                core = self._require_core()
+                self._send_json(200, {"experiences": core.learning_experiences_payload()})
+                return
+            if path == LEARNING_DATASETS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"datasets": core.learning_datasets_payload()})
+                return
+            if path == LEARNING_RUNS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"runs": core.learning_runs_payload()})
+                return
+            if path == LEARNING_EVALUATIONS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"evaluations": core.learning_evaluations_payload()})
+                return
+            if path == LEARNING_PROMOTIONS_PATH:
+                core = self._require_core()
+                self._send_json(200, {"promotions": core.learning_promotions_payload()})
+                return
+            match = _LEARNING_RUN_RE.fullmatch(path)
+            if match is not None:
+                core = self._require_core()
+                self._send_json(200, self._learning_run(core, match.group(1)))
+                return
             if path == "/conversations":
                 core = self._require_core()
                 self._send_json(200, {"conversations": core.conversation_list_payload()})
@@ -290,14 +453,26 @@ class _HealthHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - http.server convention
         path = urlsplit(self.path).path
         allowed = (
-            path == OBJECTIVES_PATH
+            path in (OBJECTIVES_PATH, PERMISSIONS_POLICY_PATH)
             or path == "/conversations"
+            or path
+            in (
+                VOICE_PTT_START_PATH,
+                VOICE_PTT_STOP_PATH,
+                VOICE_SUBMIT_TRANSCRIPTION_PATH,
+                VOICE_STOP_SPEAKING_PATH,
+            )
             or _CONVERSATION_MESSAGES_RE.fullmatch(path) is not None
             or _CONVERSATION_CANCEL_RE.fullmatch(path) is not None
             or _OBJECTIVE_RUN_RE.fullmatch(path) is not None
             or _OBJECTIVE_CANCEL_RE.fullmatch(path) is not None
             or _OBJECTIVE_APPROVE_RE.fullmatch(path) is not None
             or _OBJECTIVE_REJECT_RE.fullmatch(path) is not None
+            or _APPROVAL_ACTION_RE.fullmatch(path) is not None
+            or _GRANT_REVOKE_RE.fullmatch(path) is not None
+            or _LEARNING_RUN_CANCEL_RE.fullmatch(path) is not None
+            or path == DELEGATION_TASKS_PATH
+            or _DELEGATION_TASK_CANCEL_RE.fullmatch(path) is not None
         )
         if not allowed:
             self._send_json(404, {"error": "not_found"})
@@ -321,6 +496,61 @@ class _HealthHandler(BaseHTTPRequestHandler):
             if cancel_match is not None:
                 cancelled = core.cancel_conversation(self._identifier(cancel_match.group(1)))
                 self._send_json(200, {"accepted": cancelled})
+                return
+            approval_match = _APPROVAL_ACTION_RE.fullmatch(path)
+            if approval_match is not None:
+                self._permission_action(
+                    core,
+                    approval_match.group(2),
+                    self._identifier(approval_match.group(1)),
+                )
+                return
+            grant_match = _GRANT_REVOKE_RE.fullmatch(path)
+            if grant_match is not None:
+                changed = core.revoke_grant(self._identifier(grant_match.group(1)))
+                self._send_json(200, {"changed": bool(changed)})
+                return
+            if path == PERMISSIONS_POLICY_PATH:
+                policy_payload = body.get("policy")
+                if not isinstance(policy_payload, dict):
+                    raise ApiError(400, "invalid_policy", "policy must be a JSON object")
+                try:
+                    payload = core.set_autonomy_policy(policy_payload)
+                except (TypeError, ValueError, KeyError) as error:
+                    raise ApiError(400, "invalid_policy", str(error)[:200]) from error
+                self._send_json(200, payload)
+                return
+            learning_cancel = _LEARNING_RUN_CANCEL_RE.fullmatch(path)
+            if learning_cancel is not None:
+                self._send_json(
+                    200, self._learning_run(core, learning_cancel.group(1), cancel=True)
+                )
+                return
+            if path == VOICE_PTT_START_PATH:
+                self._send_json(200, core.voice_push_to_talk_start())
+                return
+            if path == VOICE_PTT_STOP_PATH:
+                self._send_json(200, core.voice_push_to_talk_stop())
+                return
+            if path == VOICE_SUBMIT_TRANSCRIPTION_PATH:
+                try:
+                    payload = core.voice_submit_transcription(body)
+                except ValueError as error:
+                    raise ApiError(400, "invalid_transcript", str(error)[:200]) from error
+                self._send_json(200, payload)
+                return
+            if path == VOICE_STOP_SPEAKING_PATH:
+                self._send_json(200, core.voice_stop_speaking())
+                return
+            if path == DELEGATION_TASKS_PATH:
+                self._send_json(200, self._delegation_call(core.submit_delegation, body))
+                return
+            delegation_cancel = _DELEGATION_TASK_CANCEL_RE.fullmatch(path)
+            if delegation_cancel is not None:
+                self._send_json(
+                    200,
+                    self._delegation_call(core.cancel_delegation_task, delegation_cancel.group(1)),
+                )
                 return
             if path == OBJECTIVES_PATH:
                 self._submit_objective(core, body)
@@ -436,6 +666,46 @@ class _HealthHandler(BaseHTTPRequestHandler):
         payload = core.task_payload(task)
         self.server.remember_result(key, fingerprint, 200, payload)
         self._send_json(200, payload)
+
+    def _permission_action(self, core: OrionCore, action: str, approval_id: str) -> None:
+        from orion.core.service import PermissionActionError
+
+        try:
+            if action == "approve":
+                payload: dict[str, Any] = core.approve_permission(approval_id)
+            elif action == "deny":
+                payload = core.deny_permission(approval_id)
+            else:
+                payload = {"changed": bool(core.revoke_approval(approval_id))}
+        except PermissionActionError as error:
+            status = 404 if error.code == "approval_not_found" else 409
+            raise ApiError(status, error.code) from error
+        self._send_json(200, payload)
+
+    def _learning_run(
+        self, core: OrionCore, run_id: str, *, cancel: bool = False
+    ) -> dict[str, Any]:
+        identifier = self._identifier(run_id)
+        try:
+            if cancel:
+                return core.cancel_learning_run(identifier)
+            return core.learning_run_payload(identifier)
+        except KeyError as error:
+            raise ApiError(404, "learning_run_not_found") from error
+        except Exception as error:  # noqa: BLE001 - trainer failure is a conflict, not a 500
+            raise ApiError(409, "learning_run_conflict", str(error)[:200]) from error
+
+    def _delegation_call(self, call, *args):
+        from orion.delegation.provider_real import DelegationRealError
+
+        try:
+            return call(*args)
+        except KeyError as error:
+            raise ApiError(404, "delegation_not_found") from error
+        except DelegationRealError as error:
+            raise ApiError(409, error.error_code, str(error)[:200]) from error
+        except ValueError as error:
+            raise ApiError(400, "invalid_delegation", str(error)[:200]) from error
 
     def _stream_conversation(
         self, core: OrionCore, conversation_id: str, body: dict[str, Any]

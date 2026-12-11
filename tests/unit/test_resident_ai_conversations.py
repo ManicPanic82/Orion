@@ -126,3 +126,28 @@ def test_concurrent_response_to_same_conversation_is_rejected(tmp_path):
         manager.respond(conversation.conversation_id, "two", on_delta=lambda _: None)
     host.release.set()
     worker.join(2)
+
+
+def test_conversation_injects_recalled_rag_memories_and_omits_secrets(tmp_path):
+    from orion.memory.manager import MemoryManager
+    from orion.memory.models import MemorySensitivity
+    from orion.memory.store import MemoryStore
+
+    memory_manager = MemoryManager(MemoryStore(tmp_path / "mem.db"))
+    memory_manager.create_memory(
+        "User's preferred Python environment is .venv on Windows.",
+        provenance="user-profile",
+    )
+    memory_manager.create_memory(
+        "User's private recovery code is alpha-999.",
+        sensitivity=MemorySensitivity.SECRET,
+    )
+
+    manager, host = _manager(tmp_path)
+    manager.memory_manager = memory_manager
+
+    sent = _one_turn(manager, host, "Which Python environment should I use?")
+    system_prompt = sent[0]["content"]
+    assert "Relevant recalled user memories" in system_prompt
+    assert ".venv on Windows" in system_prompt
+    assert "alpha-999" not in system_prompt

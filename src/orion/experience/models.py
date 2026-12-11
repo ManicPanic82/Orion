@@ -174,3 +174,31 @@ class Experience:
                 if field_name in data:
                     data[field_name] = "[REDACTED]"
         return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Experience:
+        """Rehydrate a (possibly redacted) experience; malformed payloads fail closed."""
+        if not isinstance(data, dict):
+            raise ValueError("experience payload must be an object")
+        actions_raw = data.get("actions", [])
+        feedback_raw = data.get("feedback", [])
+        if not isinstance(actions_raw, list) or not isinstance(feedback_raw, list):
+            raise ValueError("experience actions and feedback must be lists")
+        if not all(isinstance(item, dict) for item in actions_raw + feedback_raw):
+            raise ValueError("experience actions and feedback must be objects")
+        return cls(
+            experience_id=str(data["experience_id"]),
+            objective_id=str(data.get("objective_id", "")),
+            task_id=str(data.get("task_id", "")),
+            outcome=OutcomeClass(str(data.get("outcome", OutcomeClass.INCONCLUSIVE.value))),
+            created_at=str(data.get("created_at", "")),
+            actions=[ExperienceAction(**item) for item in actions_raw],
+            feedback=[ExperienceFeedback(**item) for item in feedback_raw],
+            privacy_state=PrivacyState(str(data.get("privacy_state", PrivacyState.PENDING.value))),
+            quality_state=QualityState(str(data.get("quality_state", QualityState.PENDING.value))),
+            eligible_for_training=bool(data.get("eligible_for_training", False)),
+            excluded=bool(data.get("excluded", False)),
+            redacted_fields=[str(item) for item in data.get("redacted_fields", [])],
+            scope=str(data.get("scope", "global")),
+            metadata=dict(data.get("metadata", {})),
+        )

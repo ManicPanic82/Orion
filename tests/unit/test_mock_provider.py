@@ -125,3 +125,78 @@ def test_events_are_ordered_and_identified() -> None:
 @pytest.mark.parametrize("command", ["", "   "])
 def test_empty_command_never_creates_a_task(command: str) -> None:
     assert _provider().submit_command(command, "x").accepted is False
+
+
+# -- usable mock features ---------------------------------------------------
+
+
+def test_resident_ai_is_usable_and_labelled_mock() -> None:
+    status = _provider().resident_ai_status()
+
+    assert status["connected"] is True
+    assert status["mock"] is True
+    assert status["error"] == ""
+
+
+def test_mock_conversation_streams_a_labelled_reply_and_persists_it() -> None:
+    provider = _provider()
+    conversation = provider.create_conversation("Mock chat")
+    conversation_id = str(conversation["conversation_id"])
+    deltas: list[str] = []
+
+    result = provider.stream_conversation_message(conversation_id, "hello", deltas.append)
+
+    assert result["status"] == "complete"
+    assert deltas
+    reply = "".join(deltas)
+    assert reply.startswith("[MOCK]")
+    assert "No model was invoked" in reply
+
+    messages = provider.conversation(conversation_id)["messages"]
+    assert [message["role"] for message in messages] == ["user", "assistant"]
+    assert messages[1]["status"] == "complete"
+    assert messages[1]["content"] == reply
+
+
+def test_mock_conversation_can_be_cancelled() -> None:
+    import threading
+
+    provider = MockStateProvider(clock=lambda: FIXED_NOW, stream_delay_s=0.01)
+    conversation = provider.create_conversation()
+    conversation_id = str(conversation["conversation_id"])
+    first_delta = threading.Event()
+    result: dict[str, object] = {}
+
+    def on_delta(_chunk: str) -> None:
+        first_delta.set()
+
+    def run() -> None:
+        result.update(
+            provider.stream_conversation_message(conversation_id, "a long request", on_delta)
+        )
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert first_delta.wait(2)
+    assert provider.cancel_conversation(conversation_id) is True
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert result["status"] == "cancelled"
+    assert provider.cancel_conversation(conversation_id) is False
+
+
+def test_mock_approval_and_rejection_never_claim_execution() -> None:
+    provider = _provider()
+    first = provider.submit_command("first", "r1").task_id
+    second = provider.submit_command("second", "r2").task_id
+
+    approved = provider.approve_task(first, "")
+    assert approved.state is TaskState.SIMULATED
+    assert approved.approval_status == "approved"
+    assert "Nothing was executed" in approved.note
+
+    rejected = provider.reject_task(second)
+    assert rejected.state is TaskState.REJECTED
+    assert rejected.approval_status == "rejected"
+    assert "Nothing was executed" in rejected.note

@@ -6,6 +6,8 @@ import contextlib
 
 from orion.models import (
     AdapterRequiredError,
+    MockModelHost,
+    ModelLoadError,
     ModelLoadState,
     ModelManager,
     ModelProfile,
@@ -14,7 +16,8 @@ from orion.models import (
 
 
 def test_valid_mock_profile_loads_and_generates() -> None:
-    manager = ModelManager()
+    # The mock host is injected explicitly; ModelManager() never defaults to it.
+    manager = ModelManager(host=MockModelHost())
     profile = ModelProfile(profile_id="mock", base_model="mock-base")
     manager.register(profile)
     loaded = manager.load_profile(profile)
@@ -65,7 +68,7 @@ def test_partial_load_cleans_up() -> None:
 
 
 def test_profile_switching() -> None:
-    manager = ModelManager()
+    manager = ModelManager(host=MockModelHost())
     p1 = ModelProfile(profile_id="p1", base_model="mock-base")
     p2 = ModelProfile(profile_id="p2", base_model="mock-base")
     manager.load_profile(p1)
@@ -86,3 +89,19 @@ def test_health_failure_prevents_ready() -> None:
     with contextlib.suppress(Exception):
         manager.load_profile(profile)
     assert manager.state is not ModelLoadState.READY
+
+
+def test_default_manager_is_fail_closed_and_not_mock() -> None:
+    from orion.models.host_standby import StandbyModelHost
+
+    manager = ModelManager()
+
+    assert isinstance(manager.host, StandbyModelHost)
+    assert manager.is_mock is False
+    assert manager.status.is_mock is False
+    try:
+        manager.load_profile(ModelProfile(profile_id="x", base_model="x"))
+    except ModelLoadError:
+        pass
+    else:
+        raise AssertionError("a default ModelManager must not load a model")

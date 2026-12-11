@@ -269,12 +269,18 @@ class RealTTSProvider(_AvailabilityMixin, TTSProvider):
         health_fn: Callable[[], bool] | None = None,
         availability_probe: AvailabilityProbe | None = None,
         required_modules: tuple[str, ...] = ("pyttsx3",),
+        voice_setter: Callable[[str], None] | None = None,
+        voice_lister: Callable[[], tuple[str, ...]] | None = None,
+        speed_setter: Callable[[float], None] | None = None,
     ) -> None:
         self._module_names = tuple(required_modules)
         self._speak_fn = speak_fn
         self._stop_fn = stop_fn
         self._health_fn = health_fn
         self._probe = availability_probe
+        self._voice_setter = voice_setter
+        self._voice_lister = voice_lister
+        self._speed_setter = speed_setter
         self._missing_modules = missing_modules(self._module_names)
         self._stop_event = threading.Event()
         self._speaking = False
@@ -340,3 +346,37 @@ class RealTTSProvider(_AvailabilityMixin, TTSProvider):
                 # Never turn an interrupt into a new external side effect.
                 self.last_error = f"TTS stop failed ({type(exc).__name__})"
         self._speaking = False
+
+    def set_voice(self, voice: str) -> bool:
+        """Select a voice when the engine exposes one; False means unsupported."""
+        if self._voice_setter is None:
+            return False
+        name = str(voice or "").strip()
+        if not name:
+            return False
+        try:
+            self._voice_setter(name)
+        except Exception as exc:
+            self.last_error = f"TTS voice change failed ({type(exc).__name__})"
+            return False
+        return True
+
+    def available_voices(self) -> tuple[str, ...]:
+        """Voice names the engine can offer, or an empty tuple when unknown."""
+        if self._voice_lister is None:
+            return ()
+        try:
+            return tuple(self._voice_lister())
+        except Exception:
+            return ()
+
+    def set_speed(self, speed: float) -> bool:
+        """Set the speaking rate when the engine exposes one."""
+        if self._speed_setter is None:
+            return False
+        try:
+            self._speed_setter(float(speed))
+        except Exception as exc:
+            self.last_error = f"TTS speed change failed ({type(exc).__name__})"
+            return False
+        return True

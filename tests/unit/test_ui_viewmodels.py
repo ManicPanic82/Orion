@@ -87,7 +87,8 @@ def test_projects_vm_lists_and_registers(tmp_path: Path) -> None:
 def test_experience_learning_vm_lists_empty_pipelines(tmp_path: Path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
     vm = ExperienceLearningViewModel(services.experience_recorder, services.learning_manager)
-    assert vm.is_mock is True
+    assert vm.is_mock is False
+    assert vm.trainer_state[0] == "UNAVAILABLE"
     assert vm.experiences() == []
     assert vm.datasets() == []
     assert vm.runs() == []

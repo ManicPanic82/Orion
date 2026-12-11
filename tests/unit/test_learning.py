@@ -12,7 +12,13 @@ from orion.experience import (
     PrivacyState,
     QualityState,
 )
-from orion.learning import LearningManager, build_dataset
+from orion.learning import (
+    LearningManager,
+    MockTrainerConnector,
+    RealTrainerConnector,
+    TrainerUnavailableError,
+    build_dataset,
+)
 from orion.learning.models import EvaluationResult
 from orion.models import ModelProfile
 
@@ -109,7 +115,7 @@ def test_mock_trainer_lifecycle() -> None:
     )
     rec.review_privacy(second.experience_id, PrivacyState.APPROVED)
     rec.review_quality(second.experience_id, QualityState.APPROVED)
-    lm = LearningManager()
+    lm = LearningManager(connector=MockTrainerConnector())
     dataset = lm.build_dataset(rec.list_experiences())
     run = lm.submit_training(dataset, base_model_revision="rev1")
     assert run.status.value == "completed"
@@ -238,7 +244,6 @@ def test_redacted_experience_does_not_leak_into_dataset() -> None:
     assert "secret-summary" not in blob
 
 
-
 def test_evaluation_cannot_be_mutated_after_issuance() -> None:
     lm = LearningManager()
     evaluation = lm.evaluate_candidate("cand", metrics=_held_out_metrics(lm, 0.99))
@@ -261,7 +266,6 @@ def test_evaluation_requires_a_registered_held_out_dataset() -> None:
         lm.evaluate_candidate("cand", metrics=metrics)
 
 
-
 def test_training_rejects_unregistered_or_mutated_dataset() -> None:
     recorder, _ = _eligible_experience()
     second = recorder.capture_experience(
@@ -282,7 +286,6 @@ def test_training_rejects_unregistered_or_mutated_dataset() -> None:
         manager.submit_training(registered)
 
 
-
 def test_dataset_builder_honours_nested_legacy_redaction_paths() -> None:
     legacy = Experience(
         outcome=OutcomeClass.SUCCESS,
@@ -296,3 +299,37 @@ def test_dataset_builder_honours_nested_legacy_redaction_paths() -> None:
     blob = dataset.to_jsonl()
     assert "legacy-private-request" not in blob
     assert "legacy-private-capability" not in blob
+
+
+def _training_dataset(manager: LearningManager):
+    recorder, _ = _eligible_experience()
+    second = recorder.capture_experience(
+        objective_id="second-objective",
+        task_id="second-task",
+        outcome=OutcomeClass.SUCCESS,
+    )
+    recorder.review_privacy(second.experience_id, PrivacyState.APPROVED)
+    recorder.review_quality(second.experience_id, QualityState.APPROVED)
+    return manager.build_dataset(recorder.list_experiences())
+
+
+def test_training_without_a_connector_is_unavailable_not_mock() -> None:
+    manager = LearningManager()
+    dataset = _training_dataset(manager)
+
+    assert manager.is_mock is False
+    assert manager.trainer_available is False
+    with pytest.raises(TrainerUnavailableError) as raised:
+        manager.submit_training(dataset)
+    assert "no trainer connector" in raised.value.reason
+
+
+def test_real_connector_without_transport_is_unavailable() -> None:
+    manager = LearningManager(connector=RealTrainerConnector())
+    dataset = _training_dataset(manager)
+
+    assert manager.is_mock is False
+    assert manager.trainer_available is False
+    with pytest.raises(TrainerUnavailableError) as raised:
+        manager.submit_training(dataset)
+    assert "transport" in raised.value.reason

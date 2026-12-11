@@ -289,6 +289,16 @@ class MemoryPage(QWidget):
         row.addWidget(self._include_button, 0)
 
         row.addStretch(1)
+        self._auto_only = QCheckBox("Auto-extracted only", self)
+        self._auto_only.setObjectName("AutoExtractedOnly")
+        self._auto_only.toggled.connect(lambda _checked: self.refresh())
+        row.addWidget(self._auto_only, 0)
+
+        self._consolidate_button = QPushButton("Consolidate duplicates", self)
+        self._consolidate_button.setObjectName("ConsolidateMemoriesButton")
+        self._consolidate_button.clicked.connect(self._on_consolidate)
+        row.addWidget(self._consolidate_button, 0)
+
         self._refresh_button = QPushButton("Refresh", self)
         self._refresh_button.setObjectName("RefreshButton")
         self._refresh_button.clicked.connect(self.refresh)
@@ -313,6 +323,7 @@ class MemoryPage(QWidget):
                 category=str(self._category_filter.currentData() or ""),
                 scope=self._scope_filter.text(),
                 include_superseded=self._include_superseded.isChecked(),
+                auto_only=self._auto_only.isChecked(),
             )
             self._capture_enabled = snapshot.capture_enabled
             self._apply_status(snapshot)
@@ -454,6 +465,12 @@ class MemoryPage(QWidget):
 
     def _on_include_scope(self) -> None:
         self._apply(self._vm.include_scope(self._scope_input.text()))
+
+    def _on_consolidate(self) -> None:
+        message = self._vm.consolidate()
+        self.refresh()
+        self._message.setText(message)
+        self._message.setVisible(True)
 
     def _on_export(self) -> None:
         destination = self.choose_export_path()

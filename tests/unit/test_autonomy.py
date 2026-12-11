@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from src.orion.autonomy import (
     DEFAULT_POLICY,
@@ -11,6 +13,7 @@ from src.orion.autonomy import (
     AutonomyPolicy,
     configure_policy,
     evaluate_autonomy,
+    evaluate_limits,
     policy_display,
     policy_from_dict,
     policy_to_dict,
@@ -192,6 +195,24 @@ def test_policy_display() -> None:
     assert "50 steps" in display
 
 
+def test_evaluate_limits_checks_budget_and_duration() -> None:
+    policy = AutonomyPolicy(
+        level=AutonomyLevel.ASSISTED,
+        max_task_budget=5,
+        max_execution_duration_seconds=60,
+    )
+
+    assert evaluate_limits(policy, 5, 60) == (True, "")
+
+    allowed, reason = evaluate_limits(policy, 6)
+    assert allowed is False
+    assert "budget" in reason.lower()
+
+    allowed, reason = evaluate_limits(policy, 1, 61)
+    assert allowed is False
+    assert "duration" in reason.lower()
+
+
 # -- Autonomy level enum ---
 
 
@@ -242,8 +263,8 @@ def test_full_autonomy_workflow() -> None:
     assert p3.quiet_hours_end == "07:00"
 
     # Evaluate various scenarios
-    # Budget within limit
-    allowed, _ = evaluate_autonomy(p3, "fs.create_text_file", 50)
+    # Budget within limit (fixed clock: the policy's quiet hours are 23:00-07:00)
+    allowed, _ = evaluate_autonomy(p3, "fs.create_text_file", 50, now=datetime(2026, 1, 1, 12, 0))
     assert allowed is True
 
     # Budget exceeded

@@ -14,7 +14,12 @@ from orion.experience import (
     PrivacyState,
     QualityState,
 )
-from orion.learning import LearningManager, LearningStateError, LearningStore
+from orion.learning import (
+    LearningManager,
+    LearningStateError,
+    LearningStore,
+    MockTrainerConnector,
+)
 
 
 @dataclass(slots=True)
@@ -60,7 +65,7 @@ def _promote(manager: LearningManager, evaluation: object) -> object:
 
 def test_store_round_trips_all_record_types(tmp_path) -> None:
     store = LearningStore(tmp_path / "learning.db")
-    manager = LearningManager(store=store)
+    manager = LearningManager(connector=MockTrainerConnector(), store=store)
     dataset = manager.build_dataset(_recorder().list_experiences())
     run = manager.submit_training(dataset, config={"seed": 7})
     evaluation = manager.evaluate_candidate("cand", metrics=_metrics(manager))
@@ -76,7 +81,7 @@ def test_store_round_trips_all_record_types(tmp_path) -> None:
 def test_manager_restores_all_state_after_restart(tmp_path) -> None:
     db = tmp_path / "learning.db"
     store = LearningStore(db)
-    manager = LearningManager(store=store)
+    manager = LearningManager(connector=MockTrainerConnector(), store=store)
     dataset = manager.build_dataset(_recorder().list_experiences())
     run = manager.submit_training(dataset)
     evaluation = manager.evaluate_candidate("cand", metrics=_metrics(manager))
@@ -156,7 +161,7 @@ def test_unknown_schema_version_fails_closed(tmp_path) -> None:
 
 def test_secrets_are_scrubbed_before_persistence(tmp_path) -> None:
     db = tmp_path / "learning.db"
-    manager = LearningManager(store=LearningStore(db))
+    manager = LearningManager(connector=MockTrainerConnector(), store=LearningStore(db))
     dataset = manager.build_dataset(_recorder().list_experiences())
     manager.submit_training(dataset, config={"seed": 1, "api_key": "super-secret-value"})
 

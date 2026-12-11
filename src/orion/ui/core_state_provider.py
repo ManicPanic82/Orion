@@ -176,6 +176,9 @@ class CoreStateProvider:
         *,
         token: str = "",
         client: CoreApiClient | None = None,
+        unsloth_model: str | None = None,
+        unsloth_executable: str | None = None,
+        unsloth_output_root: str | None = None,
     ) -> None:
         if core is not None and client is not None:
             raise ValueError("pass either an embedded Core or a remote client, not both")
@@ -185,7 +188,12 @@ class CoreStateProvider:
         if self._mode == "embedded":
             # An embedded Core still serves a loopback API; give it an ephemeral
             # token rather than leaving that listener unauthenticated.
-            self._core = core or OrionCore(token=token or secrets.token_urlsafe(32))
+            self._core = core or OrionCore(
+                token=token or secrets.token_urlsafe(32),
+                unsloth_model=unsloth_model,
+                unsloth_executable=unsloth_executable,
+                unsloth_output_root=unsloth_output_root,
+            )
         self._events: list[EventRecord] = []
         self._events_lock = threading.RLock()
         self._seen_event_ids: deque[str] = deque(maxlen=MAX_SEEN_EVENT_IDS)
@@ -194,6 +202,9 @@ class CoreStateProvider:
         self._started = False
         self._connected = False
         self._remote_mock: bool | None = None
+        self._remote_autonomy = ""
+        self._remote_policy_display = ""
+        self._remote_gateway = None
         self._remote_stream_lock = threading.Lock()
         self._remote_streams: list[tuple[threading.Event, threading.Thread]] = []
 
@@ -217,6 +228,45 @@ class CoreStateProvider:
     def mode(self) -> str:
         """``embedded`` or ``remote``."""
         return self._mode
+
+    @property
+    def permission_gateway(self):
+        """The real gateway (embedded) or an API-backed adapter (remote)."""
+        if self._mode == "remote":
+            if self._remote_gateway is None:
+                from orion.ui.remote_permission_gateway import RemotePermissionGateway
+
+                assert self._client is not None
+                self._remote_gateway = RemotePermissionGateway(self._client)
+            return self._remote_gateway
+        assert self._core is not None
+        return self._core.services.permission_gateway
+
+    def autonomy_mode(self) -> str:
+        """The permission-gateway autonomy mode this provider is bound to.
+
+        Embedded mode reads the real gateway directly; remote mode returns the
+        value carried by the last authoritative Core snapshot (empty until the
+        first successful connection).
+        """
+        if self._mode == "remote":
+            return self._remote_autonomy
+        assert self._core is not None
+        gateway = getattr(self._core.services, "permission_gateway", None)
+        mode = getattr(gateway, "mode", "")
+        return str(getattr(mode, "value", mode) or "")
+
+    def autonomy_policy_display(self) -> str:
+        """Human-readable autonomy policy, when one is configured."""
+        if self._mode == "remote":
+            return self._remote_policy_display
+        assert self._core is not None
+        policy = getattr(self._core.services.permission_gateway, "autonomy_policy", None)
+        if policy is None:
+            return ""
+        from orion.autonomy import policy_display
+
+        return policy_display(policy)
 
     def subscribe_events(self, listener: Callable[[EventRecord], None]) -> Callable[[], None]:
         """Register a live push listener for Core events.
@@ -380,7 +430,7 @@ class CoreStateProvider:
         assert self._core is not None
         services = self._core.services
         model_status = services.model_manager.status
-        tasks = tuple(_task_summary(t) for t in services.task_manager.list_tasks())
+        tasks = tuple(_task_summary(t) for t in services.task_manager.list_snapshot_tasks())
         mock = self.is_mock
         planner = getattr(services.agent, "planner", None)
         model_driven = not mock and getattr(planner, "is_model_driven", False)
@@ -536,6 +586,8 @@ class CoreStateProvider:
             assert self._client is not None
             snapshot = self._client.snapshot()
             self._remote_mock = snapshot.agent_mock or snapshot.model_mock
+            self._remote_autonomy = snapshot.autonomy
+            self._remote_policy_display = snapshot.autonomy_policy
             self._event_cursor = snapshot.event_cursor
             self._connected = True
             self._started = True
@@ -580,6 +632,7 @@ class CoreStateProvider:
         assert self._client is not None
         snapshot = self._client.snapshot()
         self._event_cursor = snapshot.event_cursor
+        self._remote_autonomy = snapshot.autonomy
         return snapshot.agent_mock or snapshot.model_mock
 
     def _remote_snapshot(self) -> AppSnapshot:
@@ -596,6 +649,7 @@ class CoreStateProvider:
             self._connected = False
             raise
         self._remote_mock = snapshot.agent_mock or snapshot.model_mock
+        self._remote_autonomy = snapshot.autonomy
         if not self._connected:
             self._connected = True
             # A snapshot is authoritative at its cursor, so gaps during the

@@ -129,6 +129,40 @@ class WorkflowsViewModel:
             )
         return WorkflowsSnapshot(available=True, reason="", procedures=procedures, goals=goals)
 
+    # -- review actions ----------------------------------------------------
+
+    def approve_procedure(self, procedure_id: str) -> str:
+        return self._action("Approve procedure", "approve_procedure", procedure_id)
+
+    def reject_procedure(self, procedure_id: str) -> str:
+        return self._action("Reject procedure", "reject_procedure", procedure_id)
+
+    def revoke_procedure(self, procedure_id: str) -> str:
+        return self._action("Revoke procedure", "revoke_procedure", procedure_id)
+
+    def pause_goal(self, goal_id: str) -> str:
+        return self._action("Pause goal", "pause_goal", goal_id)
+
+    def resume_goal(self, goal_id: str) -> str:
+        return self._action("Resume goal", "resume_goal", goal_id)
+
+    def disable_goal(self, goal_id: str) -> str:
+        return self._action("Disable goal", "disable_goal", goal_id)
+
+    def _action(self, label: str, method: str, target_id: str) -> str:
+        if not self.is_connected:
+            return f"{label} failed: the workflow manager is not connected."
+        call = getattr(self._manager, method, None)
+        if not callable(call):
+            return f"{label} failed: the workflow manager does not support {method}."
+        try:
+            call(target_id)
+        except KeyError as exc:
+            return f"{label} failed: {exc}"
+        except Exception as exc:  # noqa: BLE001 - reported to the user, never hidden
+            return f"{label} failed: {type(exc).__name__}: {exc}"
+        return f"{label} succeeded."
+
     # -- internals ---------------------------------------------------------
 
     @staticmethod

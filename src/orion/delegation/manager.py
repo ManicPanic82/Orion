@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 from collections.abc import Callable
 
@@ -16,9 +17,19 @@ class DelegationManager:
         self._lock = threading.RLock()
 
     def submit(
-        self, payload: DelegationPayload, *, parent_task_id: str | None = None
+        self,
+        payload: DelegationPayload,
+        *,
+        parent_task_id: str | None = None,
+        approval_id: str | None = None,
     ) -> DelegationTask:
-        task = self.provider.submit(payload, parent_task_id=parent_task_id)
+        kwargs: dict[str, object] = {"parent_task_id": parent_task_id}
+        if approval_id:
+            parameters = inspect.signature(self.provider.submit).parameters
+            if "approval_id" not in parameters:
+                raise TypeError("delegation provider does not support approval-bound submission")
+            kwargs["approval_id"] = approval_id
+        task = self.provider.submit(payload, **kwargs)  # type: ignore[arg-type]
         with self._lock:
             self._tasks[task.task_id] = task
         return task

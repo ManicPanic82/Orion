@@ -46,6 +46,12 @@ from orion.capabilities.executor import CapabilityExecutor
 from orion.capabilities.real import register_real_capabilities
 from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
+from orion.core.composition import (
+    build_conversation_manager,
+    memory_settings_path,
+    register_filesystem_capabilities,
+    register_mock_model_profile,
+)
 from orion.delegation.manager import DelegationManager
 from orion.delegation.provider_real import RealDelegationProvider
 from orion.experience.manager import ExperienceRecorder
@@ -72,9 +78,19 @@ from orion.scheduler.scheduler import Scheduler
 from orion.tasks.manager import TaskManager
 from orion.tasks.repository import SQLiteTaskRepository
 from orion.voice.manager import VoiceManager
-from orion.voice.providers_windows import create_stt_provider, create_tts_provider
+from orion.voice.providers_windows import (
+    SoundDeviceMicCapture,
+    create_stt_provider,
+    create_tts_provider,
+)
 from orion.workflows.manager import WorkflowManager
 from orion.workflows.store import WorkflowStore
+
+__all__ = [
+    "CoreServices",
+    "build_default_services",
+    "register_mock_model_profile",
+]
 
 
 def _utc_now() -> str:
@@ -187,6 +203,7 @@ def build_default_services(
     *,
     db_path: Any = None,
     autonomy: AutonomyMode = AutonomyMode.SUPERVISED,
+    autonomy_policy: Any = None,
     model_host: ModelHost | None = None,
     planner: Planner | None = None,
     trainer_transport: Any = None,
@@ -197,6 +214,9 @@ def build_default_services(
     gaming_session: Any = None,
     automation_config: AutomationConfig | None = None,
     provider_config: ProviderConfiguration | None = None,
+    unsloth_model: str = "",
+    unsloth_executable: str | Path | None = None,
+    unsloth_output_root: str | Path | None = None,
 ) -> CoreServices:
     """Compose the default Orion Core services (all subsystems wired).
 
@@ -208,6 +228,9 @@ def build_default_services(
     ``provider_config`` is non-secret and never supplies a callable; unsupported
     EXTERNAL selections without matching injection raise
     :class:`ProviderConfigurationError` rather than presenting a mock as real.
+    ``unsloth_model`` opts into the locally installed Unsloth CLI as the real
+    trainer transport; without it the learning trainer stays honestly
+    unavailable.
     """
     from orion.config.paths import app_data_dir
 
@@ -310,18 +333,27 @@ def build_default_services(
 
     # Grants, approvals and audit survive a Core restart beside the other
     # durable subsystem state. Every real provider is bound to this gateway.
-    gateway = PermissionGateway(mode=autonomy, store=PermissionStore(db_path))
-    task_manager = TaskManager(repository=SQLiteTaskRepository(db_path))
+    gateway = PermissionGateway(
+        mode=autonomy, store=PermissionStore(db_path), policy=autonomy_policy
+    )
+    task_manager = TaskManager(
+        repository=SQLiteTaskRepository(db_path),
+        autonomy_policy=gateway.autonomy_policy,
+    )
     experience_recorder = ExperienceRecorder(store=SQLiteExperienceStore(db_path))
     registry = CapabilityRegistry()
     workspace_roots: tuple[str, ...] = ()
+    web_domain_policy = None
     if provider_config is not None:
         workspace_roots = tuple(str(root) for root in provider_config.filesystem.allowed_roots)
-    register_real_capabilities(registry, allowed_roots=workspace_roots)
+        web_domain_policy = provider_config.web.permits
+    register_real_capabilities(
+        registry, allowed_roots=workspace_roots, web_domain_policy=web_domain_policy
+    )
     # Register workspace-scoped filesystem capabilities for provider-configured
     # roots. Preserves workspace confinement; no broader authorization grants.
     if provider_config is not None:
-        _register_filesystem_capabilities(registry, provider_config)
+        register_filesystem_capabilities(registry, provider_config)
     # Register the automation.execute capability so the planner and agent can
     # reference it in plans. The capability is bound to the Permission Gateway
     # for execution gating; mere registration does not grant execution rights.
@@ -405,6 +437,9 @@ def build_default_services(
     voice_manager = VoiceManager(
         stt=voice_stt if voice_stt is not None else create_stt_provider(),
         tts=voice_tts if voice_tts is not None else create_tts_provider(),
+        # Capture is a hardware adapter, independent of which STT is injected;
+        # it only opens the device when push-to-talk is actually enabled.
+        mic_capture=SoundDeviceMicCapture(),
     )
 
     delegation: Any = delegation_provider
@@ -505,9 +540,23 @@ def build_default_services(
                 break
 
     model_manager = ModelManager(host=model_host) if model_host is not None else ModelManager()
-    trainer_connector = (
-        RealTrainerConnector(transport=trainer_transport) if trainer_transport is not None else None
-    )
+    trainer_connector = None
+    if trainer_transport is not None:
+        trainer_connector = RealTrainerConnector(transport=trainer_transport)
+    elif str(unsloth_model or "").strip():
+        # A named base model is the explicit opt-in for real local training.
+        # The transport drives the installed Unsloth CLI; it never fabricates a
+        # result and reports the real process exit status.
+        from orion.learning.unsloth_transport import UnslothTrainerTransport
+
+        trainer_connector = RealTrainerConnector(
+            transport=UnslothTrainerTransport(
+                model=str(unsloth_model).strip(),
+                executable=unsloth_executable,
+                output_root=unsloth_output_root,
+                learning_store_path=None if str(db_path) == ":memory:" else db_path,
+            )
+        )
     held_out_evaluator = (
         HeldOutEvaluator(evaluation_fn=evaluation_fn) if evaluation_fn is not None else None
     )
@@ -523,6 +572,11 @@ def build_default_services(
     # Voice requests enter the same durable objective pipeline as typed input.
     voice_manager.message_callback = lambda text: agent.accept_objective(text)
 
+    memory_manager = MemoryManager(
+        MemoryStore(db_path),
+        settings_path=memory_settings_path(db_path),
+    )
+
     return CoreServices(
         permission_gateway=gateway,
         task_manager=task_manager,
@@ -531,10 +585,7 @@ def build_default_services(
         capability_registry=registry,
         agent=agent,
         learning_manager=learning_manager,
-        memory_manager=MemoryManager(
-            MemoryStore(db_path),
-            settings_path=_memory_settings_path(db_path),
-        ),
+        memory_manager=memory_manager,
         hardware_manager=hardware_manager,
         project_manager=ProjectManager(),
         workflow_manager=workflow_manager,
@@ -545,43 +596,12 @@ def build_default_services(
         delegation_manager=delegation_manager,
         gaming_manager=gaming_manager,
         llama_server=llama_server,
-        conversation_manager=_build_conversation_manager(db_path, model_manager),
+        conversation_manager=build_conversation_manager(
+            db_path,
+            model_manager,
+            memory_manager=memory_manager,
+            capability_executor=executor,
+            task_agent=agent,
+        ),
         configured_model_profile=configured_model_profile,
     )
-
-
-def _register_filesystem_capabilities(
-    registry: CapabilityRegistry, provider_config: ProviderConfiguration
-) -> None:
-    """Register WorkspaceCapabilities for provider-configured filesystem roots."""
-    fs = getattr(provider_config, "filesystem", None)
-    roots = list(getattr(fs, "allowed_roots", ()) or ())
-    if not roots:
-        return
-    from orion.capabilities.filesystem import WorkspaceCapabilities
-
-    WorkspaceCapabilities(allowed_roots=[str(r) for r in roots]).register(registry)
-
-
-def _memory_settings_path(db_path: Any) -> Path | None:
-    """Persist memory settings beside the database, never for a virtual DB."""
-    path = Path(db_path)
-    if str(path) == ":memory:" or str(path.parent) in {"", "."}:
-        return None
-    return path.parent / "memory_settings.json"
-
-
-def _build_conversation_manager(db_path: Any, model_manager: ModelManager) -> Any:
-    """Compose a ConversationManager over a SQLite store and the core model manager."""
-    from orion.conversations.manager import ConversationManager
-    from orion.conversations.store import ConversationStore
-
-    return ConversationManager(store=ConversationStore(db_path), model_manager=model_manager)
-
-
-def register_mock_model_profile(model_manager: ModelManager) -> ModelProfile:
-    """Register and load the mock model profile (Phase 3 placeholder)."""
-    profile = ModelProfile(profile_id="mock-base", base_model="mock")
-    registered = model_manager.register(profile)
-    model_manager.load(registered)
-    return registered

@@ -8,11 +8,18 @@ or a provider does not report Core mode, nothing is presented as connected.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import contextlib
+import threading
+
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QLabel,
+    QLineEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -20,13 +27,24 @@ from PySide6.QtWidgets import (
 
 from orion import PHASE_LABEL, __version__
 from orion.config.paths import app_data_dir
-from orion.config.settings import SCHEMA_VERSION, Settings
+from orion.config.settings import SCHEMA_VERSION, Settings, SettingsError
 from orion.config.store import SettingsStore
 from orion.startup import StartupController, StartupStatus
+from orion.ui.viewmodels.service_lookup import (
+    VOICE_SERVICE_NAMES,
+    service_from_services,
+    services_from_provider,
+)
 from orion.ui.widgets.card import Card
 from orion.ui.widgets.mock_badge import MockBadge
 
 __all__ = ["SettingsPage"]
+
+
+class _VoiceTestSignals(QObject):
+    """Marshals a worker's test-voice result back onto the GUI thread."""
+
+    finished = Signal(str)
 
 
 def _provider_facts(provider: object | None) -> tuple[str, str, str, bool]:
@@ -90,6 +108,18 @@ class SettingsPage(QWidget):
         self._connection_mode: QLabel | None = None
         self._inference_status: QLabel | None = None
         self._mock_badge: MockBadge | None = None
+        self._voice_combo: QComboBox | None = None
+        self._voice_status: QLabel | None = None
+        self._hotkey_input: QLineEdit | None = None
+        self._speed_input: QDoubleSpinBox | None = None
+        self._test_voice_button: QPushButton | None = None
+        self._voice_test_signals = _VoiceTestSignals(self)
+        self._voice_test_signals.finished.connect(self._on_voice_test_finished)
+        self._trainer_model: QLineEdit | None = None
+        self._trainer_executable: QLineEdit | None = None
+        self._trainer_output_root: QLineEdit | None = None
+        self._trainer_status: QLabel | None = None
+        self._save_trainer: QPushButton | None = None
 
         # The diagnostics cards exceed a small desktop window. A scroll area
         # keeps them at their natural height instead of letting Qt squash the
@@ -174,6 +204,15 @@ class SettingsPage(QWidget):
         lifecycle.add_widget(lifecycle_body)
         outer.addWidget(lifecycle)
 
+        if provider is not None:
+            voice_manager = service_from_services(
+                services_from_provider(provider), VOICE_SERVICE_NAMES
+            )
+            if voice_manager is not None:
+                outer.addWidget(self._build_voice_card(voice_manager))
+
+        outer.addWidget(self._build_trainer_card())
+
         if startup is not None:
             outer.addWidget(self._build_startup_card(startup))
 
@@ -184,19 +223,317 @@ class SettingsPage(QWidget):
         self._mock_badge = badge
         about.add_widget(self._value_row("Version", __version__, about))
         about.add_widget(self._value_row("Stage", PHASE_LABEL, about))
-        note = QLabel(
-            "The Core pipeline for objectives, tasks, permissions, memory and experiences "
-            "is real and durable. Planning and inference remain deterministic mocks until "
-            "a real provider is injected; no model, trainer, automation target or network "
-            "integration is configured by default.",
-            about,
-        )
+        note_text = inference
+        if show_mock_badge:
+            note_text += (
+                " Every simulated subsystem is labelled on its page; none is presented as real."
+            )
+        else:
+            note_text += (
+                " Optional subsystems report their own state on their pages; none is "
+                "fabricated here."
+            )
+        note = QLabel(note_text, about)
         note.setProperty("role", "muted")
         note.setWordWrap(True)
         about.add_widget(note)
         outer.addWidget(about)
 
         outer.addStretch(1)
+
+    # -- voice ------------------------------------------------------------
+
+    def _build_voice_card(self, voice_manager: object) -> Card:
+        card = Card("Voice", None, self)
+
+        row = QWidget(card)
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(2)
+        name = QLabel("Text-to-speech voice", row)
+        name.setProperty("role", "muted")
+        row_layout.addWidget(name)
+
+        lister = getattr(voice_manager, "available_tts_voices", None)
+        voices = tuple(lister()) if callable(lister) else ()
+        combo = QComboBox(row)
+        combo.setObjectName("TtsVoiceCombo")
+        if voices:
+            combo.addItems(list(voices))
+            current = self._settings.voice.tts_voice
+            index = combo.findText(current)
+            if index >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(index)
+                combo.blockSignals(False)
+        else:
+            combo.addItem(self._settings.voice.tts_voice)
+            combo.setEnabled(False)
+        combo.currentTextChanged.connect(lambda voice: self._on_voice_changed(voice_manager, voice))
+        row_layout.addWidget(combo)
+        card.add_widget(row)
+        self._voice_combo = combo
+
+        hotkey_row = QWidget(card)
+        hotkey_layout = QVBoxLayout(hotkey_row)
+        hotkey_layout.setContentsMargins(0, 0, 0, 0)
+        hotkey_layout.setSpacing(2)
+        hotkey_name = QLabel("Global push-to-talk hotkey (empty disables)", hotkey_row)
+        hotkey_name.setProperty("role", "muted")
+        hotkey_layout.addWidget(hotkey_name)
+        hotkey = QLineEdit(hotkey_row)
+        hotkey.setObjectName("PushToTalkHotkeyInput")
+        hotkey.setPlaceholderText("ctrl+shift+space")
+        hotkey.setText(self._settings.voice.push_to_talk_hotkey)
+        hotkey.editingFinished.connect(lambda: self._on_hotkey_changed(voice_manager))
+        hotkey_layout.addWidget(hotkey)
+        card.add_widget(hotkey_row)
+        self._hotkey_input = hotkey
+
+        speed_row = QWidget(card)
+        speed_layout = QVBoxLayout(speed_row)
+        speed_layout.setContentsMargins(0, 0, 0, 0)
+        speed_layout.setSpacing(2)
+        speed_name = QLabel("Speaking speed", speed_row)
+        speed_name.setProperty("role", "muted")
+        speed_layout.addWidget(speed_name)
+        speed = QDoubleSpinBox(speed_row)
+        speed.setObjectName("TtsSpeedInput")
+        speed.setRange(0.5, 2.0)
+        speed.setSingleStep(0.05)
+        speed.setDecimals(2)
+        speed.setValue(float(self._settings.voice.tts_speed))
+        speed.valueChanged.connect(lambda value: self._on_speed_changed(voice_manager, value))
+        speed_layout.addWidget(speed)
+        card.add_widget(speed_row)
+        self._speed_input = speed
+
+        test = QPushButton("Test voice", card)
+        test.setObjectName("TestVoiceButton")
+        test.clicked.connect(lambda: self._on_test_voice(voice_manager))
+        card.add_widget(test)
+        self._test_voice_button = test
+
+        status = QLabel(
+            f"{len(voices)} voices available." if voices else "No voice list is available.",
+            card,
+        )
+        status.setObjectName("TtsVoiceStatus")
+        status.setProperty("role", "muted")
+        status.setWordWrap(True)
+        card.add_widget(status)
+        self._voice_status = status
+        return card
+
+    def _on_voice_changed(self, voice_manager: object, voice: str) -> None:
+        if not voice:
+            return
+        self._settings.voice.tts_voice = voice
+        try:
+            self._store.save(self._settings)
+        except SettingsError as exc:
+            if self._voice_status is not None:
+                self._voice_status.setText(f"Could not save the voice preference: {exc}")
+            return
+        applied = True
+        setter = getattr(voice_manager, "set_tts_voice", None)
+        if callable(setter):
+            try:
+                applied = bool(setter(voice))
+            except Exception:
+                applied = False
+        if self._voice_status is not None:
+            self._voice_status.setText(
+                "Voice saved and applied."
+                if applied
+                else "Voice saved; it will apply to the next spoken reply."
+            )
+
+    def _on_hotkey_changed(self, voice_manager: object) -> None:
+        if self._hotkey_input is None:
+            return
+        spec = self._hotkey_input.text().strip()
+        self._settings.voice.push_to_talk_hotkey = spec
+        try:
+            self._store.save(self._settings)
+        except SettingsError as exc:
+            if self._voice_status is not None:
+                self._voice_status.setText(f"Could not save the hotkey preference: {exc}")
+            return
+        if not spec:
+            stopper = getattr(voice_manager, "stop_hotkey", None)
+            if callable(stopper):
+                with contextlib.suppress(Exception):
+                    stopper()
+            if self._voice_status is not None:
+                self._voice_status.setText("Hotkey disabled.")
+            return
+        configure = getattr(voice_manager, "configure_hotkey", None)
+        registered = False
+        if callable(configure):
+            try:
+                registered = bool(configure(spec))
+            except Exception:
+                registered = False
+        if self._voice_status is not None:
+            self._voice_status.setText(
+                "Hotkey saved and registered."
+                if registered
+                else "Hotkey saved, but it could not be registered (it may be in use)."
+            )
+
+    def _on_speed_changed(self, voice_manager: object, value: float) -> None:
+        self._settings.voice.tts_speed = float(value)
+        try:
+            self._store.save(self._settings)
+        except SettingsError as exc:
+            if self._voice_status is not None:
+                self._voice_status.setText(f"Could not save the speaking speed: {exc}")
+            return
+        setter = getattr(voice_manager, "set_tts_speed", None)
+        applied = True
+        if callable(setter):
+            try:
+                applied = bool(setter(float(value)))
+            except Exception:
+                applied = False
+        if self._voice_status is not None:
+            self._voice_status.setText(
+                f"Speaking speed set to {float(value):.2f}x."
+                if applied
+                else "Speaking speed saved; it will apply to the next reply."
+            )
+
+    def _on_test_voice(self, voice_manager: object) -> None:
+        speak = getattr(voice_manager, "speak", None)
+        if not callable(speak):
+            if self._voice_status is not None:
+                self._voice_status.setText("No text-to-speech provider is available.")
+            return
+        if self._test_voice_button is not None:
+            self._test_voice_button.setEnabled(False)
+        if self._voice_status is not None:
+            self._voice_status.setText("Speaking a test phrase…")
+        signals = self._voice_test_signals
+
+        def run() -> None:
+            try:
+                ok = bool(speak("Hello. I am Orion, and this is my voice."))
+                message = "Test phrase finished." if ok else "The test phrase could not be spoken."
+            except Exception as exc:
+                message = f"The test phrase failed: {exc}"
+            signals.finished.emit(message)
+
+        threading.Thread(target=run, name="orion-voice-test", daemon=True).start()
+
+    def _on_voice_test_finished(self, message: str) -> None:
+        if self._test_voice_button is not None:
+            self._test_voice_button.setEnabled(True)
+        if self._voice_status is not None:
+            self._voice_status.setText(message)
+
+    # -- trainer ----------------------------------------------------------
+
+    def _build_trainer_card(self) -> Card:
+        card = Card(
+            "Trainer",
+            "Optional Unsloth CLI configuration for the embedded Orion Core.",
+            self,
+        )
+        self._trainer_model = self._trainer_field(
+            card,
+            "Base model (Hugging Face id or local path)",
+            "TrainerModelInput",
+            self._settings.trainer.unsloth_model,
+            "unsloth/Qwen2.5-0.5B-Instruct",
+        )
+        self._trainer_executable = self._trainer_field(
+            card,
+            "Unsloth executable (blank = auto-discover)",
+            "TrainerExecutableInput",
+            self._settings.trainer.unsloth_executable,
+            r"C:\Users\<you>\.unsloth\studio\bin\unsloth.exe",
+        )
+        self._trainer_output_root = self._trainer_field(
+            card,
+            "Run output directory (blank = <data-dir>\\unsloth_runs)",
+            "TrainerOutputInput",
+            self._settings.trainer.unsloth_output_root,
+            r"C:\OrionTraining\runs",
+        )
+
+        save = QPushButton("Save trainer configuration", card)
+        save.setObjectName("SaveTrainerButton")
+        save.clicked.connect(self._on_save_trainer)
+        card.add_widget(save)
+        self._save_trainer = save
+
+        status = QLabel("", card)
+        status.setObjectName("TrainerStatus")
+        status.setProperty("role", "muted")
+        status.setWordWrap(True)
+        card.add_widget(status)
+        self._trainer_status = status
+        self._render_trainer_status()
+        return card
+
+    def _trainer_field(
+        self,
+        card: Card,
+        label: str,
+        object_name: str,
+        value: str,
+        placeholder: str,
+    ) -> QLineEdit:
+        row = QWidget(card)
+        layout = QVBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        name = QLabel(label, row)
+        name.setProperty("role", "muted")
+        layout.addWidget(name)
+        edit = QLineEdit(row)
+        edit.setObjectName(object_name)
+        edit.setText(value)
+        edit.setPlaceholderText(placeholder)
+        layout.addWidget(edit)
+        card.add_widget(row)
+        return edit
+
+    def _render_trainer_status(self) -> None:
+        if self._trainer_status is None:
+            return
+        configured = bool(self._settings.trainer.unsloth_model)
+        self._trainer_status.setText(
+            f"Trainer configured for {self._settings.trainer.unsloth_model}."
+            if configured
+            else "Trainer not configured; the learning page reports UNAVAILABLE."
+        )
+
+    def _on_save_trainer(self) -> None:
+        self._settings.trainer.unsloth_model = (
+            self._trainer_model.text().strip() if self._trainer_model is not None else ""
+        )
+        self._settings.trainer.unsloth_executable = (
+            self._trainer_executable.text().strip() if self._trainer_executable is not None else ""
+        )
+        self._settings.trainer.unsloth_output_root = (
+            self._trainer_output_root.text().strip()
+            if self._trainer_output_root is not None
+            else ""
+        )
+        try:
+            self._store.save(self._settings)
+        except SettingsError as exc:
+            if self._trainer_status is not None:
+                self._trainer_status.setText(f"Could not save the trainer configuration: {exc}")
+            return
+        if self._trainer_status is not None:
+            self._trainer_status.setText(
+                "Saved. Restart Orion to apply the trainer configuration."
+                if self._settings.trainer.unsloth_model
+                else "Saved. Trainer disabled (no base model configured)."
+            )
 
     # -- startup ----------------------------------------------------------
 
@@ -292,6 +629,30 @@ class SettingsPage(QWidget):
 
     def startup_checkbox(self) -> QCheckBox | None:
         return self._startup_checkbox
+
+    def voice_combo(self) -> QComboBox | None:
+        return self._voice_combo
+
+    def hotkey_input(self) -> QLineEdit | None:
+        return self._hotkey_input
+
+    def speed_input(self) -> QDoubleSpinBox | None:
+        return self._speed_input
+
+    def test_voice_button(self) -> QPushButton | None:
+        return self._test_voice_button
+
+    def voice_status_text(self) -> str:
+        return self._voice_status.text() if self._voice_status is not None else ""
+
+    def trainer_inputs(self) -> tuple[QLineEdit | None, QLineEdit | None, QLineEdit | None]:
+        return (self._trainer_model, self._trainer_executable, self._trainer_output_root)
+
+    def trainer_status_text(self) -> str:
+        return self._trainer_status.text() if self._trainer_status is not None else ""
+
+    def save_trainer_button(self) -> QPushButton | None:
+        return self._save_trainer
 
     def startup_note(self) -> str:
         return self._startup_note.text() if self._startup_note is not None else ""

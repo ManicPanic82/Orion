@@ -83,6 +83,37 @@ below for opt-in Ollama and LM Studio configuration. The endpoint is restricted
 to loopback HTTP so private conversation prompts do not silently leave the
 machine. Keys are read from environment variables and never written to config.
 
+Resident AI can also use the registered web capabilities when the user asks for
+them explicitly (for example "search the web for …" or a URL to fetch). The chat
+never browses on its own: it first asks for a yes/no confirmation (or an inline
+Allow/Deny control), and only then runs `web.search`/`web.fetch` through the
+same `CapabilityExecutor` and `Permission Gateway` as the task pipeline (scope
+`web.read`). Fetched content is labelled as untrusted external data in the
+prompt, bounded to 256 KiB per response, and private/loopback targets are
+refused (including redirect targets). Each redirect hop is resolved once and
+the connection is pinned to the validated address, so a second DNS answer
+cannot pivot to a private target; searches are cached per process and retried
+with bounded backoff on transient failures.
+
+Read-only local tasks can also run from chat after the same Allow/Deny
+confirmation (currently `fs.list_directory` and `desktop.system_info`); their
+bounded results are added to the prompt as labelled local task data. Writes,
+process execution and notifications stay in the approval-driven task pipeline.
+
+Optional domain policy in `providers.json`:
+
+```json
+"web": {
+  "allowed_domains": ["docs.python.org", "python.org"],
+  "denied_domains": ["ads.example"]
+}
+```
+
+Entries are bare lowercase domains and match the host or any subdomain.
+`denied_domains` always wins. A non-empty `allowed_domains` restricts page
+fetches (including redirect hops) and filters search results; empty lists leave
+the SSRF guard as the only restriction.
+
 ### 8.3 Automation scope
 
 `providers.json` → `automation.approved_roots` and

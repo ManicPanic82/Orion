@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from orion.delegation.models import DelegationPayload
 from orion.ui.viewmodels.service_lookup import (
     DELEGATION_SERVICE_NAMES,
     service_from_services,
@@ -180,6 +181,75 @@ class DelegationViewModel:
                 _MOCK, "Delegation provider is labelled MOCK. Returned work is not verified.", tasks
             )
         return DelegationSnapshot(_OPERATIONAL, "", tasks)
+
+    # -- lifecycle actions -------------------------------------------------
+
+    def progress_task(self, task_id: str) -> str:
+        return self._task_action("Refresh handoff", "progress", task_id)
+
+    def cancel_task(self, task_id: str) -> str:
+        return self._task_action("Cancel handoff", "cancel", task_id)
+
+    def verify_task(self, task_id: str) -> str:
+        return self._task_action("Verify result", "verify_result", task_id)
+
+    def submit_handoff(self, objective: str, workspace: str = "", approval_id: str = "") -> str:
+        """Submit a handoff; on a permission denial, request the matching approval."""
+        if not self.is_connected:
+            return "Submit handoff failed: the delegation manager is not connected."
+        text = objective.strip()
+        if not text:
+            return "Submit handoff failed: an objective is required."
+        payload = DelegationPayload(
+            objective=text[:2_000], allowed_workspace=workspace.strip()[:1024]
+        )
+        submit = getattr(self._manager, "submit", None)
+        if not callable(submit):
+            return "Submit handoff failed: the delegation manager cannot submit work."
+        try:
+            task = submit(payload, approval_id=approval_id) if approval_id else submit(payload)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the user
+            message = f"Submit handoff failed: {type(exc).__name__}: {exc}"
+            if getattr(exc, "error_code", "") == "delegation_permission_denied":
+                approval = self._request_approval(payload)
+                if approval:
+                    message += (
+                        f" Approval requested: {approval}. Approve it on the Approvals page, "
+                        "then submit again with that approval id."
+                    )
+            return message
+        return (
+            f"Handoff submitted: {_text(_attr(task, 'task_id'))[:8]} "
+            f"status={_text(_attr(task, 'status'))}."
+        )
+
+    def _request_approval(self, payload: DelegationPayload) -> str:
+        provider = _attr(self._manager, "provider")
+        requester = _attr(provider, "request_approval")
+        if not callable(requester):
+            return ""
+        try:
+            approval = requester(payload)
+        except Exception:  # noqa: BLE001 - best effort; the denial is already reported
+            return ""
+        return _text(_attr(approval, "approval_id"))
+
+    def _task_action(self, label: str, method: str, task_id: str) -> str:
+        if not self.is_connected:
+            return f"{label} failed: the delegation manager is not connected."
+        call = getattr(self._manager, method, None)
+        if not callable(call):
+            return f"{label} failed: the delegation manager does not support {method}."
+        try:
+            result = call(task_id)
+        except KeyError as exc:
+            return f"{label} failed: {exc}"
+        except Exception as exc:  # noqa: BLE001 - reported to the user, never hidden
+            return f"{label} failed: {type(exc).__name__}: {exc}"
+        if method == "verify_result":
+            return "Verification passed." if result else "Verification did not pass."
+        status = _text(_attr(result, "status"))
+        return f"{label} succeeded" + (f": status={status}." if status else ".")
 
     # -- internals ---------------------------------------------------------
 

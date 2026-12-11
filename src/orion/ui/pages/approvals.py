@@ -24,6 +24,7 @@ __all__ = ["ApprovalsPage"]
 
 _EMPTY_APPROVALS = "No approval requests recorded by the gateway."
 _EMPTY_GRANTS = "No permission grants recorded by the gateway."
+_EMPTY_AUDIT = "No audit records recorded by the gateway."
 
 
 class ApprovalsPage(QWidget):
@@ -105,6 +106,17 @@ class ApprovalsPage(QWidget):
         grant_actions.addStretch(1)
         outer.addLayout(grant_actions)
 
+        audit_card = Card(
+            "Audit trail",
+            "Most recent Permission Gateway decisions, newest first.",
+            self,
+        )
+        self._audit_list = QListWidget(audit_card)
+        self._audit_list.setObjectName("AuditList")
+        self._audit_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        audit_card.add_widget(self._audit_list)
+        outer.addWidget(audit_card)
+
         self._message = QLabel("", self)
         self._message.setObjectName("ActionMessage")
         self._message.setProperty("role", "muted")
@@ -157,6 +169,11 @@ class ApprovalsPage(QWidget):
             if not snapshot.available
             else ("Grants could not be read." if snapshot.error else _EMPTY_GRANTS)
         )
+        empty_audit = (
+            snapshot.error
+            if not snapshot.available
+            else ("Audit records could not be read." if snapshot.error else _EMPTY_AUDIT)
+        )
         self._fill(
             self._approvals_list,
             [row.display() for row in snapshot.approvals],
@@ -169,6 +186,12 @@ class ApprovalsPage(QWidget):
             empty_grants,
             snapshot.grants,
         )
+        self._fill(
+            self._audit_list,
+            [row.display() for row in snapshot.audit],
+            empty_audit,
+            snapshot.audit,
+        )
         self._update_buttons()
 
     @staticmethod
@@ -179,7 +202,11 @@ class ApprovalsPage(QWidget):
             return
         for text, row in zip(rows, data, strict=True):
             item = QListWidgetItem(text)
-            identifier = getattr(row, "approval_id", None) or getattr(row, "grant_id", "")
+            identifier = (
+                getattr(row, "approval_id", None)
+                or getattr(row, "grant_id", None)
+                or getattr(row, "audit_id", "")
+            )
             item.setData(Qt.ItemDataRole.UserRole, identifier)
             widget.addItem(item)
 

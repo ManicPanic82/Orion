@@ -14,4 +14,6 @@ class MockBadge(StatusPill):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("MOCK", "mock", parent)
-        self.setToolTip("Simulated state. No real component is connected in this phase.")
+        self.setToolTip(
+            "Simulated state. A mock component is in use; it is not a real connected component."
+        )

@@ -211,6 +211,9 @@ def evaluate_autonomy(
     capability_id: str,
     task_budget: int,
     estimated_duration: int | None = None,
+    *,
+    now: datetime | None = None,
+    has_approval: bool = False,
 ) -> tuple[bool, str]:
     """Evaluate whether a capability execution is permitted under the given policy.
 
@@ -219,6 +222,9 @@ def evaluate_autonomy(
         capability_id: The capability being requested.
         task_budget: The task's step count.
         estimated_duration: Estimated execution time in seconds.
+        now: Clock override for deterministic tests; defaults to the local time.
+        has_approval: True when an explicit approval accompanies the request,
+            satisfying ``approval_required_capabilities``.
 
     Returns:
         (is_allowed, reason) tuple.
@@ -243,7 +249,7 @@ def evaluate_autonomy(
 
     # Check quiet hours
     if policy.quiet_hours_start and policy.quiet_hours_end:
-        now_time = datetime.now().time()
+        now_time = (now or datetime.now()).time()
         try:
             start = datetime.strptime(policy.quiet_hours_start, "%H:%M").time()
             end = datetime.strptime(policy.quiet_hours_end, "%H:%M").time()
@@ -257,7 +263,7 @@ def evaluate_autonomy(
             pass  # Malformed quiet hours config; proceed normally
 
     # Check approval-required capabilities
-    if capability_id in policy.approval_required_capabilities:
+    if capability_id in policy.approval_required_capabilities and not has_approval:
         return False, "Capability requires explicit approval"
 
     # Level-specific checks
@@ -276,7 +282,29 @@ def evaluate_autonomy(
     return True, ""
 
 
-# -- Policy persistence (stub for integration) -------------------------------
+def evaluate_limits(
+    policy: AutonomyPolicy,
+    task_budget: int,
+    estimated_duration: int | None = None,
+) -> tuple[bool, str]:
+    """Check only the resource limits of a policy.
+
+    Used at plan time, where the step count and the summed step timeouts are
+    known. Level, quiet-hours and approval rules are execution-time decisions
+    and are evaluated by the Permission Gateway instead.
+    """
+    if task_budget > policy.max_task_budget:
+        return False, "Task budget exceeds policy limit"
+    if (
+        policy.max_execution_duration_seconds is not None
+        and estimated_duration is not None
+        and estimated_duration > policy.max_execution_duration_seconds
+    ):
+        return False, "Duration exceeds policy limit"
+    return True, ""
+
+
+# -- Policy persistence helpers ----------------------------------------------
 
 
 def policy_to_dict(policy: AutonomyPolicy) -> dict[str, Any]:

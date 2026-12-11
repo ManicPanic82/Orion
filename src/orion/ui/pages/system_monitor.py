@@ -39,9 +39,21 @@ class _Worker(QRunnable):
 
     def run(self) -> None:
         try:
-            self.signals.completed.emit(self.name, self.call())
+            result = self.call()
         except Exception as error:
-            self.signals.failed.emit(self.name, f"{type(error).__name__}: {error}")
+            self._emit(self.signals.failed, self.name, f"{type(error).__name__}: {error}")
+        else:
+            self._emit(self.signals.completed, self.name, result)
+
+    @staticmethod
+    def _emit(signal, *args: object) -> None:
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            # The page was destroyed while the collection was still running
+            # (for example during application teardown); there is no receiver
+            # left to update, so dropping the result is the correct outcome.
+            return
 
 
 class SystemMonitorPage(QWidget):
@@ -136,12 +148,36 @@ class SystemMonitorPage(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        """Refresh fast diagnostics synchronously; collect inventory in a worker."""
-        self._refresh_diagnostics()
+        """Refresh the fast matrix synchronously; collect hardware in a worker."""
+        self._refresh_matrix()
         self._refresh_inventory()
 
-    def _refresh_diagnostics(self) -> None:
-        capability = self._vm.capability()
+    def _refresh_matrix(self) -> None:
+        self._matrix_list.clear()
+        for row_item in self._capability_vm.rows():
+            self._matrix_list.addItem(QListWidgetItem(row_item.display()))
+
+    def _refresh_inventory(self) -> None:
+        # One collection at a time; the PowerShell query takes seconds.
+        if self._inventory_worker is not None:
+            return
+        worker = _Worker("inventory", self._collect_hardware)
+        worker.signals.completed.connect(self._inventory_ready)
+        worker.signals.failed.connect(self._inventory_failed)
+        self._inventory_worker = worker
+        self._pool.start(worker)
+
+    def _collect_hardware(self) -> tuple[object, object]:
+        """Collect inventory once, then build the capability report from it.
+
+        Both the PowerShell inventory query and the capability probe can take
+        seconds; running them here keeps them off the GUI thread and reuses the
+        cached inventory instead of querying the hardware twice.
+        """
+        inventory = self._vm.refresh()
+        return inventory, self._vm.capability()
+
+    def _render_capability(self, capability: object) -> None:
         validation = capability.validation
         modules = ", ".join(
             f"{name}={'yes' if present else 'no'}"
@@ -156,22 +192,11 @@ class SystemMonitorPage(QWidget):
             f"Sustained operation: {validation.sustained_operation}\n"
             f"Probe: {capability.backend.reason[:200]}"
         )
-        self._matrix_list.clear()
-        for row_item in self._capability_vm.rows():
-            self._matrix_list.addItem(QListWidgetItem(row_item.display()))
 
-    def _refresh_inventory(self) -> None:
-        # One collection at a time; the PowerShell query takes seconds.
-        if self._inventory_worker is not None:
-            return
-        worker = _Worker("inventory", self._vm.refresh)
-        worker.signals.completed.connect(self._inventory_ready)
-        worker.signals.failed.connect(self._inventory_failed)
-        self._inventory_worker = worker
-        self._pool.start(worker)
-
-    def _inventory_ready(self, _operation: str, inventory: object) -> None:
+    def _inventory_ready(self, _operation: str, result: object) -> None:
         self._inventory_worker = None
+        inventory, capability = result
+        self._render_capability(capability)
         gpus = ", ".join(
             f"{gpu.name} [{gpu.vendor.value}] {gpu.memory_mb} MiB"
             for gpu in getattr(inventory, "gpus", ())
@@ -196,6 +221,7 @@ class SystemMonitorPage(QWidget):
 
     def _inventory_failed(self, _operation: str, message: str) -> None:
         self._inventory_worker = None
+        self._capability_label.setText(f"Hardware capability unavailable: {message[:200]}")
         for label, value in self._rows:
             if label == "gpu(s)":
                 value.setText(f"inventory failed: {message[:200]}")

@@ -49,3 +49,14 @@ def test_duplicate_event_ids_are_not_replayed() -> None:
     assert second.sequence == 1
     assert len(received) == 1
     assert stream.sequence == 1
+
+
+def test_dedup_ids_are_pruned_with_the_history_window() -> None:
+    """A long-running Core must not accumulate every event id in memory."""
+    stream = EventStream(history_limit=2)
+
+    for index in range(10):
+        stream.publish(_event_type(), {"index": index})
+
+    assert len(stream._seen) == 2  # noqa: SLF001 - bounded-window invariant
+    assert stream.since(after=0).gap is True
