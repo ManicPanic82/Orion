@@ -313,12 +313,16 @@ Progress (2026-12-11): hybrid retrieval is implemented with a deterministic,
 dependency-free hashed n-gram embedder (swappable behind an `EmbeddingProvider`
 protocol), a `memory_embeddings` table (schema v3), and reciprocal-rank fusion
 of FTS5 BM25 with cosine similarity. `MemoryManager.consolidate()` supersedes
-near-duplicate active memories (highest confidence, then newest, kept). The
-Memory page gained an "Auto-extracted only" review filter and a "Consolidate
-duplicates" action. The labelled recall evaluation
-(`tests/unit/test_memory_recall_eval.py`) improved recall@3 from 0.75
-(lexical) to 1.0 (hybrid). Confidence decay is not implemented; embeddings are
-lexical-fuzzy rather than semantic until a model-backed provider is added.
+near-duplicate active memories (highest confidence, then newest, kept).
+`MemoryManager.decay_confidence()` ages unverified active memories toward a
+floor on a configurable half-life while preserving pinned, verified, secret,
+superseded, excluded and expired records. The Memory page gained an
+"Auto-extracted only" review filter and a "Consolidate duplicates" action. The
+labelled recall evaluation (`tests/unit/test_memory_recall_eval.py`) improved
+recall@3 from 0.75 (lexical) to 1.0 (hybrid) and precision@3 from 0.25 to 0.33.
+Embeddings remain lexical-fuzzy rather than semantic until a model-backed
+provider is added.
+
 
 ## Phase R8 — Engineering hygiene (P1, S–M)
 

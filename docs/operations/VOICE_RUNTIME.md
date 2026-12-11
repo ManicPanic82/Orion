@@ -114,6 +114,30 @@ the fix this same check left the speaking thread alive after a 10 s join and
 - Requires Windows; elsewhere registration reports unavailable instead of
   pretending to listen.
 
+## Microphone capture, device selection and device loss
+
+`orion.voice.providers_windows.SoundDeviceMicCapture` is the live capture
+backend: `sounddevice` at 16 kHz mono int16, with energy endpointing on the
+audio callback.
+
+- `SoundDeviceMicCapture.list_input_devices()` enumerates input-capable
+  devices with `index`, `name`, `channels`, `default_samplerate` and
+  `is_default`. It returns an empty list when the runtime or devices are
+  unavailable.
+- Select a device by index or name: `SoundDeviceMicCapture(device="USB Mic")`
+  or the `ORION_MIC_DEVICE` environment variable (`2` or a device name). With no
+  selection the OS default input device is used.
+- `is_available()` is false when no input device exists; `start()` raises a
+  typed `VoiceProviderUnavailableError` carrying the device error instead of
+  pretending to listen.
+- Callback status flags (overflow/underflow) and stream-stop failures are kept
+  in `last_error`. `restart()` reopens the selected device after loss, and
+  `stop()` always releases the stream even when the device has disappeared.
+
+These paths are exercised with an injected fake `sounddevice` module
+(`tests/unit/test_voice_vad.py`). This workstation still exposes no physical
+input device, so live microphone capture remains unvalidated.
+
 ## Endpointing and barge-in
 
 - `orion.voice.vad.SilenceDetector` ends an utterance after 800 ms of silence

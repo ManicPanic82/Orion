@@ -30,10 +30,12 @@ class ModelManagerStatus:
     active_profile_id: str | None = None
     is_mock: bool = False
     last_error: str | None = None
+    display_state: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
             "state": self.state.value,
+            "display_state": self.display_state or self.state.value,
             "active_profile_id": self.active_profile_id,
             "is_mock": self.is_mock,
             "last_error": self.last_error,

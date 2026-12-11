@@ -214,6 +214,7 @@ class Snapshot:
     latest_sequence: int
     autonomy: str = ""
     autonomy_policy: str = ""
+    model_display_state: str = ""
 
 
 class CoreApiClient:
@@ -315,6 +316,7 @@ class CoreApiClient:
             latest_sequence=_as_int(events, "latest_sequence"),
             autonomy=str(payload.get("autonomy") or ""),
             autonomy_policy=str(payload.get("autonomy_policy") or ""),
+            model_display_state=str(model.get("display_state") or _as_str(model, "state")),
         )
 
     def events(self, *, after: int = 0, limit: int = DEFAULT_EVENT_PAGE) -> EventPage:

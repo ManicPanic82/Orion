@@ -99,3 +99,33 @@ HTTP errors now surface the server's own message (for example Ollama's
 `timed out waiting for llama-server to start`) instead of only a status code.
 Note that Ollama can still fail a load on its own - that is reported, not
 hidden. Small models (3B, 4B once warm) switch in seconds.
+
+## Failure classification and recovery (2026-12-11)
+
+The OpenAI-compatible local host now distinguishes failures instead of
+reporting them all as one opaque error, and the UI cannot show a ready state
+the runtime has not confirmed:
+
+- Out-of-memory runtime messages - in HTTP error bodies and in in-stream error
+  events - raise `ModelOutOfMemoryError` with an actionable message (reduce
+  context or `max_tokens`, unload other models, or use a smaller quantisation).
+  A CUDA OOM is never retried automatically.
+- In-stream `{"error": ...}` events are raised instead of being silently
+  dropped. Previously an error event produced an empty, apparently successful
+  reply.
+- A stream that ends without `[DONE]` or a `finish_reason` raises a disconnect
+  error and marks the connection `disconnected`; a cancelled stream is not
+  reported as truncated.
+- `is_busy` exposes an in-flight generation. `check_connection()` probes the
+  endpoint and model list, and `recover()` re-establishes a loaded profile only
+  when the endpoint answers and still lists the model.
+- `ModelManager.display_state` reports `ready`, `busy`, `loading`,
+  `recovering`, `unavailable`, `failed` or `unloaded`, and Core's snapshot
+  publishes it so the Workstation renders `Model busy`, `Model endpoint
+  unavailable` and `Model inference failed` instead of a generic or fake ready
+  state.
+
+These paths are covered by deterministic unit tests against a local HTTP test
+server (`tests/unit/test_local_model_host.py`, `tests/unit/test_model_manager.py`),
+not by a live GPU failure. Forcing a real VRAM OOM and a real server restart on
+the GTX 980/1660 remain hardware validation steps.

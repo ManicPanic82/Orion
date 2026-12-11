@@ -42,6 +42,7 @@ class ModelManager:
         self._active_profile: ModelProfile | None = None
         self._state = ModelLoadState.UNLOADED
         self._last_error: str | None = None
+        self._recovering = False
 
     # -- properties ------------------------------------------------------
 
@@ -90,12 +91,47 @@ class ModelManager:
         return bool(getattr(self._host, "is_mock", False))
 
     @property
+    def connection_state(self) -> str:
+        """The host's own connection detail, when it reports one."""
+        describe = getattr(self._host, "describe_runtime", None)
+        if not callable(describe):
+            return ""
+        try:
+            details = getattr(describe(), "details", {}) or {}
+        except Exception:
+            return ""
+        return str(details.get("connection", "") or "")
+
+    @property
+    def display_state(self) -> str:
+        """Honest user-facing state: never reports ready when the host is not.
+
+        ``busy`` means a generation is streaming; ``unavailable`` means the
+        profile is loaded but the endpoint is known to be disconnected or in
+        error; ``recovering`` means a bounded recovery attempt is in flight.
+        """
+        if self._recovering:
+            return "recovering"
+        if self._state is ModelLoadState.FAILED:
+            return "failed"
+        if self._state is ModelLoadState.LOADING:
+            return "loading"
+        if self._state is ModelLoadState.READY:
+            if bool(getattr(self._host, "is_busy", False)):
+                return "busy"
+            if self.connection_state in {"disconnected", "error"}:
+                return "unavailable"
+            return "ready"
+        return self._state.value
+
+    @property
     def status(self) -> ModelManagerStatus:
         return ModelManagerStatus(
             state=self._state,
             active_profile_id=self.active_profile_id,
             is_mock=self.is_mock,
             last_error=self._last_error,
+            display_state=self.display_state,
         )
 
     # -- profile registration --------------------------------------------
@@ -278,6 +314,33 @@ class ModelManager:
         profile = self._active_profile
         self.unload()
         return self.load_profile(profile)
+
+    def recover(self) -> bool:
+        """Ask the host to re-establish a loaded profile after a failure.
+
+        Recovery is bounded to one attempt and never fabricates readiness: it
+        succeeds only when the host confirms the endpoint and model again.
+        """
+        recover = getattr(self._host, "recover", None)
+        if not callable(recover) or self._active_profile is None:
+            return self.is_ready
+        self._recovering = True
+        try:
+            ok = bool(recover())
+        except Exception as exc:
+            self._last_error = f"model recovery failed ({type(exc).__name__})"
+            ok = False
+        finally:
+            self._recovering = False
+        if ok:
+            self._state = ModelLoadState.READY
+            self._last_error = None
+        else:
+            self._state = ModelLoadState.FAILED
+            self._last_error = (
+                self._last_error or getattr(self._host, "_last_error", None) or "model unavailable"
+            )
+        return ok
 
     def generate(self, prompt: str, **kwargs: Any) -> str:
         if not self.is_ready:

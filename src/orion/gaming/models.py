@@ -70,3 +70,53 @@ class GamingEpisode:
     success_metrics: dict[str, Any] = field(default_factory=dict)
     reward: float = 0.0
     notes: str = ""
+
+    def as_experience(self):
+        """Convert this episode into a structured, non-training experience record.
+
+        The outcome is ``inconclusive`` unless the recorded metrics state an
+        explicit boolean ``success``; a reward alone is never treated as proof
+        of success. The resulting experience is pending review and is not
+        eligible for training.
+        """
+        from orion.experience.models import Experience, ExperienceAction, OutcomeClass
+
+        explicit = self.success_metrics.get("success")
+        if explicit is True:
+            outcome = OutcomeClass.SUCCESS
+        elif explicit is False:
+            outcome = OutcomeClass.FAILURE
+        else:
+            outcome = OutcomeClass.INCONCLUSIVE
+        actions = [
+            ExperienceAction(
+                capability_id=f"gaming.{action.action_type.value}",
+                input={
+                    "keys": list(action.keys),
+                    "button": action.button,
+                    "coords": list(action.coords) if action.coords else None,
+                    "duration_ms": action.duration_ms,
+                },
+                observed_result=None,
+                verified_outcome="",
+                permission_decision="",
+            )
+            for action in self.actions
+        ]
+        return Experience(
+            task_id=self.task_id,
+            outcome=outcome,
+            actions=actions,
+            scope="gaming",
+            metadata={
+                "source": "gaming",
+                "episode_id": self.episode_id,
+                "started_at": self.started_at,
+                "ended_at": self.ended_at,
+                "reward": self.reward,
+                "success_metrics": dict(self.success_metrics),
+                "observation_count": len(self.observations),
+                "action_count": len(self.actions),
+                "notes": self.notes,
+            },
+        )

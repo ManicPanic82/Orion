@@ -149,3 +149,110 @@ def test_starting_to_talk_barges_in_over_speech() -> None:
 
     assert tts.stop_calls == 1
     assert manager.tts_state.value == "interrupted"
+
+# -- microphone devices, selection and loss --------------------------------
+
+
+class _DeviceStream:
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.callback = kwargs["callback"]
+        self.stop_error: Exception | None = None
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        if self.stop_error is not None:
+            raise self.stop_error
+
+    def close(self) -> None:
+        return None
+
+
+class _DeviceSoundDevice:
+    __spec__ = object()
+
+    class default:
+        device = (1, None)
+
+    opened: list[_DeviceStream] = []
+
+    @staticmethod
+    def query_devices(kind=None):
+        if kind == "input":
+            return {"name": "Mic", "max_input_channels": 2, "default_samplerate": 48_000.0}
+        return [
+            {"name": "Speakers", "max_input_channels": 0, "default_samplerate": 48_000.0},
+            {"name": "Mic", "max_input_channels": 2, "default_samplerate": 48_000.0},
+        ]
+
+    @classmethod
+    def RawInputStream(cls, **kwargs):
+        stream = _DeviceStream(**kwargs)
+        cls.opened.append(stream)
+        return stream
+
+
+def test_input_devices_are_enumerated_with_the_default_marked(monkeypatch) -> None:
+    _DeviceSoundDevice.opened = []
+    monkeypatch.setitem(sys.modules, "sounddevice", _DeviceSoundDevice)
+    assert windows.SoundDeviceMicCapture.list_input_devices() == [
+        {
+            "index": 1,
+            "name": "Mic",
+            "channels": 2,
+            "default_samplerate": 48_000.0,
+            "is_default": True,
+        }
+    ]
+
+
+def test_selected_device_is_passed_to_the_capture_stream(monkeypatch) -> None:
+    _DeviceSoundDevice.opened = []
+    monkeypatch.setitem(sys.modules, "sounddevice", _DeviceSoundDevice)
+    capture = windows.SoundDeviceMicCapture(device="Mic")
+    capture.start()
+    try:
+        assert _DeviceSoundDevice.opened[-1].kwargs["device"] == "Mic"
+    finally:
+        capture.stop()
+
+
+def test_mic_device_can_be_configured_from_the_environment(monkeypatch) -> None:
+    monkeypatch.setenv("ORION_MIC_DEVICE", "2")
+    assert windows.SoundDeviceMicCapture().device == 2
+    monkeypatch.setenv("ORION_MIC_DEVICE", "USB Mic")
+    assert windows.SoundDeviceMicCapture().device == "USB Mic"
+
+
+def test_device_loss_is_recorded_and_restart_reopens_the_stream(monkeypatch) -> None:
+    _DeviceSoundDevice.opened = []
+    monkeypatch.setitem(sys.modules, "sounddevice", _DeviceSoundDevice)
+    capture = windows.SoundDeviceMicCapture()
+    capture.start()
+    _DeviceSoundDevice.opened[-1].stop_error = OSError("device removed")
+    raw = capture.stop()
+    assert raw == b""  # nothing was captured, but nothing was fabricated either
+    assert "device removed" in (capture.last_error or "")
+    capture.start()
+    assert len(_DeviceSoundDevice.opened) == 2
+    capture.stop()
+
+
+def test_unopenable_device_raises_and_reports_why(monkeypatch) -> None:
+    import pytest
+
+    from orion.voice.providers_real import VoiceProviderUnavailableError
+
+    class _Broken(_DeviceSoundDevice):
+        @classmethod
+        def RawInputStream(cls, **kwargs):
+            raise OSError("no such device")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", _Broken)
+    capture = windows.SoundDeviceMicCapture(device=99)
+    with pytest.raises(VoiceProviderUnavailableError):
+        capture.start()
+    assert "no such device" in (capture.last_error or "")
+    assert capture.is_running is False

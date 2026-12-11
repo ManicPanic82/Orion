@@ -31,6 +31,15 @@ class PartialLoadError(ModelLoadError):
     """Raised when a load fails partway and cleanup was required."""
 
 
+class ModelOutOfMemoryError(ModelLoadError):
+    """Raised when the model runtime cannot allocate memory for a request.
+
+    The runtime may still be healthy for a smaller request; callers should
+    report this as an out-of-memory failure rather than a generic error and
+    must not silently retry the same request.
+    """
+
+
 class ProfileNotFoundError(ModelProfileError):
     """Raised when a requested profile cannot be found."""
 

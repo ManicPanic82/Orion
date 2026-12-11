@@ -23,7 +23,7 @@ Tasks:
 - Add provider configuration and startup loading for the real model host. (done: `build_default_services` + `OrionCore.start`, ADR/provider doc)
 - Wire `ModelPlanner` as the planner when a real model is ready. (done)
 - Validate plan generation, tool selection, and task execution with the real model. (done: chat and plan generation validated live; execution remains approval-gated, `docs/implementation/MODEL_RUNTIME_VALIDATION.md`)
-- Add model health, timeout, cancellation, and recovery handling.
+- Add model health, timeout, cancellation, and recovery handling. (done: bounded request timeout, cancellation, typed OOM/disconnect classification, connection probing and bounded `recover()` in the local OpenAI-compatible host; `ModelManager.display_state` publishes ready/busy/unavailable/failed/recovering honestly. Covered by deterministic unit tests; live GPU OOM and server-restart validation remain outstanding.)
 - Update README and UI to show configured model status. (done: capability matrix reports the loaded profile)
 
 Exit criteria:
@@ -37,7 +37,7 @@ Goal: Push-to-talk voice works through the same command interface as text.
 
 Tasks:
 - Implement real STT and TTS adapters. (done: faster-whisper/CTranslate2 STT and pyttsx3/SAPI TTS; live evidence in `docs/operations/VOICE_RUNTIME.md`)
-- Add microphone capture and privacy state. (partial: privacy state and the bounded in-memory capture state machine exist; this workstation has no input device, so no live microphone source is attached)
+- Add microphone capture and privacy state. (partial: privacy state and the bounded in-memory capture state machine exist; `SoundDeviceMicCapture` enumerates and selects input devices by index/name or `ORION_MIC_DEVICE`, records device-loss errors and can reopen the stream. This workstation has no input device, so live microphone capture remains unvalidated.)
 - Add global shortcut and interrupt/stop-speaking. (done: in-app window shortcuts Ctrl+Shift+M / Ctrl+Shift+T plus Voice page buttons; not an OS-wide hotkey; TTS interrupt live-validated at 0.5 s)
 - Route voice requests through the same agent API. (done: `voice_manager.message_callback` accepts an objective)
 - Handle voice provider failure without breaking text. (done: fail-closed providers and unit coverage)
@@ -70,11 +70,11 @@ Exit criteria:
 Goal: A safe visual-observation/action learning loop.
 
 Tasks:
-- Implement selected-window capture.
-- Add observation processing and action interface.
-- Enforce foreground-window and input scope.
-- Add episode recording with observations, actions, outcomes.
-- Add reward/progress evaluation.
+- Implement selected-window capture. (software done: concrete `WindowsWindowAdapter` and `RealWindowSession`; live game validation outstanding)
+- Add observation processing and action interface. (done: observation/action models plus a bounded selected-window session)
+- Enforce foreground-window and input scope. (done: the foreground window is rechecked before every observation and action; unit-tested with fakes)
+- Add episode recording with observations, actions, outcomes. (done: the manager records observations/actions per episode and converts a finished episode to a structured, non-training `Experience`; see `GamingEpisode.as_experience`)
+- Add reward/progress evaluation. (partial: reward and explicit success metrics are recorded, but there is no automatic game-specific progress evaluation)
 
 Exit criteria:
 - Input cannot leak to unrelated windows.
@@ -217,9 +217,10 @@ has changed the evidence. It does not waive the exit criteria of any phase.
 - Delegation: `LocalDelegationTransport` is an in-process local transport, not
   an external network/main-agent transport. Structured handoff, progress,
   verification and fail-closed permission boundaries are implemented.
-- Gaming: a concrete selected-window adapter exists and is unit-tested, but
-  there is no complete live visual-action/game-learning loop or real-game
-  validation.
+- Gaming: a concrete selected-window adapter exists and is unit-tested. Episodes
+  record observations and actions and convert to structured, non-training
+  experience records with an honest outcome; there is no complete live
+  visual-action/game-learning loop or real-game validation.
 - Hardware: the GTX 980 has a measured, sustained 207-second
   `qwen2.5-coder:3b` Q4_K_M llama.cpp CUDA run at about 39.5 tokens/s, with
   about 2.77 GB peak VRAM and 78 °C peak temperature. This is backend- and
@@ -232,21 +233,28 @@ has changed the evidence. It does not waive the exit criteria of any phase.
   sandbox has not been validated.
 - Memory: hybrid FTS5 + deterministic local hashed n-gram retrieval and
   consolidation are implemented. The recorded labelled test improved recall@3
-  from 0.75 to 1.0; this is lexical-fuzzy retrieval, not model-backed semantic
-  embeddings. Confidence decay remains outstanding.
+  from 0.75 to 1.0 (precision@3 0.25 to 0.33); this is lexical-fuzzy retrieval,
+  not model-backed semantic embeddings. Confidence decay is implemented
+  (`MemoryManager.decay_confidence`: a configurable half-life toward a floor,
+  skipping pinned, secret, superseded, excluded and expired records;
+  verification resets the clock).
 - Engineering hygiene: the Windows CI workflow runs Ruff, documentation-link
-  checks, the full pytest suite and an offscreen smoke launch. The last reviewed
-  CI run failed during pytest collection because NumPy was imported by
-  `tests/unit/test_kokoro_tts.py` but was missing from the `dev` extra. The
-  repair branch adds NumPy to `.[dev]` and adds `pip check`; the result must
-  be confirmed by a fresh CI run before this gate is marked green.
+  checks, the full pytest suite and an offscreen smoke launch. The previous CI
+  run failed on two environment-dependent tests: `create_stt_provider` allowed
+  its availability probe to override a missing STT module, and an injected
+  gaming OS adapter was still gated on `mss`/`win32gui` being installed. Both
+  were real availability-reporting defects and are fixed at the source (not by
+  skipping tests); the full suite passes locally. A fresh CI run is still
+  required before this gate is marked green.
 
 ### Remaining acceptance work
 
 1. **Resident operation:** test startup, cold/warm model load, health loss,
    timeout, cancellation, server restart and recovery across the selected
    profile; add a small prompt/plan regression set and retain the actual model,
-   backend, device, context and results.
+   backend, device, context and results. Failure classification, disconnect
+   detection and bounded recovery are now unit-tested; live health-loss and
+   restart evidence is still required.
 2. **Voice:** attach and validate a real microphone capture backend on a device
    with a working input source; verify privacy pause, global hotkey, VAD,
    transcript confidence and barge-in end to end. Do not claim live microphone
