@@ -375,6 +375,71 @@ def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
     assert candidates[0].estimated_vram_mb == 1800
 
 
+
+def test_runtime_routing_provider_refreshes_stale_gpu_telemetry_on_demand() -> None:
+    from datetime import UTC, datetime
+
+    from orion.hardware.models import GPUInfo, TelemetrySnapshot, Vendor
+    from orion.models.host import MockModelHost
+    from orion.models.manager import ModelManager
+    from orion.models.profile import ModelProfile
+
+    model_manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(
+        profile_id="gpu-profile",
+        base_model="mock",
+        metadata={
+            "routing": {
+                "supported_tasks": ["general"],
+                "device": "gpu",
+                "gpu_uuid": "GPU-refreshed",
+                "estimated_vram_mb": 1800,
+                "estimated_latency_ms": 80,
+                "quality_score": 0.8,
+                "benchmark_id": "test-benchmark",
+                "benchmark_measured_at": datetime.now(UTC).isoformat(),
+                "benchmark_max_age_days": 30,
+            }
+        },
+    )
+    model_manager.register(profile)
+    model_manager.load_profile(profile)
+
+    class RefreshingHardware:
+        def __init__(self) -> None:
+            self.snapshots = []
+            self.refresh_calls = 0
+
+        def get_telemetry(self):
+            return list(self.snapshots)
+
+        def collect_telemetry(self):
+            self.refresh_calls += 1
+            self.snapshots = [
+                TelemetrySnapshot(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    gpu=GPUInfo(
+                        name="Refreshed GPU",
+                        vendor=Vendor.NVIDIA,
+                        device_id="GPU-refreshed",
+                    ),
+                    vram_used_mb=1200,
+                    vram_total_mb=4000,
+                )
+            ]
+            return list(self.snapshots)
+
+    hardware = RefreshingHardware()
+    result = build_runtime_routing_provider(model_manager, hardware)(500, 256)
+
+    assert result is not None
+    request, candidates = result
+    assert hardware.refresh_calls == 1
+    assert request.available_vram_by_device == {"GPU-refreshed": 2800}
+    assert len(candidates) == 1
+    assert candidates[0].device_id == "GPU-refreshed"
+
+
 def test_runtime_routing_provider_ignores_profiles_without_explicit_metadata() -> None:
     from orion.hardware.manager import HardwareManager
     from orion.models.host import MockModelHost
