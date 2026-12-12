@@ -413,7 +413,7 @@ def test_runtime_routing_provider_refreshes_stale_gpu_telemetry_on_demand() -> N
         def get_telemetry(self):
             return list(self.snapshots)
 
-        def collect_telemetry(self):
+        def request_telemetry_refresh(self):
             self.refresh_calls += 1
             self.snapshots = [
                 TelemetrySnapshot(
