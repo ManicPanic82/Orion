@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 from orion.core.composition import routing_benchmark_is_fresh
 
-
 NOW = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
 
 
