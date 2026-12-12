@@ -6,6 +6,7 @@ readable and each helper can be tested or replaced independently.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -138,12 +139,8 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
         if has_gpu_profile and not fresh_snapshots:
             refresh = getattr(hardware_manager, "request_telemetry_refresh", None)
             if callable(refresh):
-                try:
+                with contextlib.suppress(Exception):
                     refresh()
-                except Exception:
-                    # A failed read is not a reason to invent a budget. The
-                    # candidate is rejected until a fresh sample is recorded.
-                    pass
             # Do not wait for the background PowerShell query here. If the
             # current snapshot is stale, this turn safely retains the active
             # model and a later turn can use the refreshed sample.
