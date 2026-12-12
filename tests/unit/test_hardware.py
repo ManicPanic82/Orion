@@ -151,9 +151,11 @@ def test_inventory_collects_all_gpus_os_and_memory(monkeypatch) -> None:
 
 def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
     mgr = HardwareManager()
+    gpu = GPUInfo(name="test GPU", device_id="GPU-test")
     mgr.record_telemetry(
         TelemetrySnapshot(
             timestamp="2026-12-12T10:00:00+00:00",
+            gpu=gpu,
             ram_used_mb=1000,
             ram_total_mb=16000,
             vram_used_mb=1000,
@@ -163,6 +165,7 @@ def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
     mgr.record_telemetry(
         TelemetrySnapshot(
             timestamp="2026-12-12T10:00:10+00:00",
+            gpu=gpu,
             ram_used_mb=1100,
             ram_total_mb=16000,
             vram_used_mb=1400,
@@ -172,6 +175,7 @@ def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
     mgr.record_telemetry(
         TelemetrySnapshot(
             timestamp="2026-12-12T10:00:20+00:00",
+            gpu=gpu,
             ram_used_mb=1200,
             ram_total_mb=16000,
             vram_used_mb=1800,
@@ -179,7 +183,9 @@ def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
         )
     )
 
-    forecast = mgr.forecast_resource_pressure(horizon_seconds=30, reserve_mb=512)
+    forecast = mgr.forecast_resource_pressure(
+        horizon_seconds=30, reserve_mb=512, gpu_device_id="GPU-test"
+    )
     assert forecast.status == "warning"
     assert forecast.ram_predicted_mb == 1500
     assert forecast.vram_predicted_mb == 3000
