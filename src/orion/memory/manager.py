@@ -319,10 +319,15 @@ class MemoryManager:
         if len(records) < 2:
             return 0
         stored = self.store.load_embeddings(self.embedder.name)
-        vectors = {
-            record.memory_id: stored.get(record.memory_id) or self.embedder.embed(record.content)
-            for record in records
-        }
+        try:
+            vectors = {
+                record.memory_id: stored.get(record.memory_id) or self.embedder.embed(record.content)
+                for record in records
+            }
+        except Exception as exc:
+            self._last_embedding_error = f"{type(exc).__name__}: {exc}"
+            return 0
+        self._last_embedding_error = None
         records.sort(key=lambda record: (record.confidence, record.created_at), reverse=True)
         kept: list[MemoryRecord] = []
         superseded = 0
