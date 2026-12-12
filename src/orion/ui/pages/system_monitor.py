@@ -116,7 +116,10 @@ class SystemMonitorPage(QWidget):
 
         forecast_card = Card(
             "Resource forecast",
-            "Short-horizon estimates from measured samples. Unknown means there is not enough telemetry.",
+            (
+                "Short-horizon estimates from measured samples. "
+                "Unknown means there is not enough telemetry."
+            ),
             self,
         )
         self._forecast_label = QLabel("Waiting for measured resource samples.", forecast_card)
