@@ -49,6 +49,7 @@ from orion.models.profile import (
     ModelProfile,
     TokenizerRef,
 )
+from orion.models.routing import ModelCandidate, ModelRouter, RoutingDecision, RoutingRequest
 from orion.models.repository import (
     InMemoryProfileRepository,
     JsonProfileRepository,
@@ -80,6 +81,10 @@ __all__ = [
     "ModelLoadState",
     "ModelManager",
     "ModelManagerState",
+    "ModelCandidate",
+    "ModelRouter",
+    "RoutingDecision",
+    "RoutingRequest",
     "ModelManagerStatus",
     "ModelProfile",
     "ModelProfileError",
