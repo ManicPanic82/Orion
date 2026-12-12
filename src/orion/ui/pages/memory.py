@@ -112,6 +112,11 @@ class MemoryPage(QWidget):
         self._status_text.setProperty("role", "muted")
         self._status_text.setWordWrap(True)
         status_card.add_widget(self._status_text)
+        self._embedding_status_text = QLabel("", status_card)
+        self._embedding_status_text.setObjectName("MemoryEmbeddingStatus")
+        self._embedding_status_text.setProperty("role", "muted")
+        self._embedding_status_text.setWordWrap(True)
+        status_card.add_widget(self._embedding_status_text)
         outer.addWidget(status_card)
 
         left = QVBoxLayout()
@@ -327,12 +332,29 @@ class MemoryPage(QWidget):
             )
             self._capture_enabled = snapshot.capture_enabled
             self._apply_status(snapshot)
+            self._apply_embedding_status()
             self._rows = {row.memory_id: row for row in snapshot.rows}
             self._fill_list(snapshot.rows, snapshot.error, snapshot.available)
             self._restore_selection()
         finally:
             self._loading = False
         self._update_buttons()
+
+    def _apply_embedding_status(self) -> None:
+        status = self._vm.embedding_status
+        provider = str(status.get("provider", "unknown"))
+        available = bool(status.get("available", False))
+        detail = f"Retrieval embedder: {provider}"
+        if provider == "hashed-ngram-v1":
+            detail += " (local lexical-fuzzy retrieval; not a semantic model)"
+        elif provider.startswith("openai-compatible-local:"):
+            detail += " (configured local embedding model)"
+        if not available:
+            detail += " · embedding unavailable; text search remains available"
+        error = str(status.get("last_error", "")).strip()
+        if error:
+            detail += f" · Last error: {error[:240]}"
+        self._embedding_status_text.setText(detail)
 
     def _apply_status(self, snapshot: Any) -> None:
         if not snapshot.available:
