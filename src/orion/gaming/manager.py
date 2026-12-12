@@ -69,9 +69,16 @@ class GamingManager:
                 ep.actions.append(action)
         return action
 
-    def record_observation(self, obs: VisualObservation) -> VisualObservation:
+    def record_observation(
+        self, obs: VisualObservation, *, episode_id: str = ""
+    ) -> VisualObservation:
         if self.capture_state is not CaptureState.ACTIVE:
             raise RuntimeError("capture not active")
+        if episode_id:
+            episode = self._episodes.get(episode_id)
+            if episode is None:
+                raise KeyError(f"episode not found: {episode_id}")
+            episode.observations.append(obs)
         return obs
 
     def create_episode(self, task_id: str = "") -> GamingEpisode:

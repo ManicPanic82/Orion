@@ -57,6 +57,33 @@ _SAFE_EVENT_FIELDS = ("task_id", "objective_id", "state", "capability_id", "stat
 _WARNING_TOKENS = ("failed", "error", "degraded", "warning", "paused", "cancelled", "denied")
 
 
+def _model_status_kind(display_state: str, *, is_mock: bool) -> StatusKind:
+    """Map an honest model display state onto a UI status kind."""
+    if is_mock:
+        return StatusKind.MOCK
+    if display_state in {"ready", "busy"}:
+        return StatusKind.OPERATIONAL
+    if display_state == "unavailable":
+        return StatusKind.UNAVAILABLE
+    return StatusKind.DEGRADED
+
+
+def _model_status_detail(display_state: str, *, is_mock: bool, last_error: str = "") -> str:
+    label = {
+        "ready": "Model ready",
+        "busy": "Model busy (generating)",
+        "loading": "Model loading",
+        "recovering": "Model recovery in progress",
+        "unavailable": "Model endpoint unavailable",
+        "failed": "Model inference failed",
+        "unloaded": "Model not loaded",
+    }.get(display_state, display_state or "unknown")
+    suffix = " (mock host, no real inference)" if is_mock else ""
+    if last_error:
+        suffix += f" — {last_error[:200]}"
+    return label + suffix
+
+
 def _map_task_state(state: Task) -> TaskState:
     try:
         return TaskState(state.state.value)
@@ -430,6 +457,7 @@ class CoreStateProvider:
         assert self._core is not None
         services = self._core.services
         model_status = services.model_manager.status
+        display_state = model_status.display_state or model_status.state.value
         tasks = tuple(_task_summary(t) for t in services.task_manager.list_snapshot_tasks())
         mock = self.is_mock
         planner = getattr(services.agent, "planner", None)
@@ -449,17 +477,11 @@ class CoreStateProvider:
             model=ComponentStatus(
                 component_id="model",
                 label="Model Runtime",
-                kind=StatusKind.MOCK
-                if services.model_manager.is_mock
-                else (
-                    StatusKind.OPERATIONAL
-                    if services.model_manager.is_ready
-                    else StatusKind.DEGRADED
-                ),
-                detail=(
-                    f"{model_status.state.value} — mock host (no real inference)"
-                    if services.model_manager.is_mock
-                    else f"{model_status.state.value} — real host"
+                kind=_model_status_kind(display_state, is_mock=services.model_manager.is_mock),
+                detail=_model_status_detail(
+                    display_state,
+                    is_mock=services.model_manager.is_mock,
+                    last_error=model_status.last_error or "",
                 ),
             ),
             tasks=tasks,
@@ -693,6 +715,7 @@ class CoreStateProvider:
 
     def _render_snapshot(self, snapshot: Snapshot) -> AppSnapshot:
         mock = snapshot.agent_mock or snapshot.model_mock
+        display_state = snapshot.model_display_state or snapshot.model_state
         return AppSnapshot(
             agent=ComponentStatus(
                 component_id="agent",
@@ -703,14 +726,8 @@ class CoreStateProvider:
             model=ComponentStatus(
                 component_id="model",
                 label="Model Runtime",
-                kind=StatusKind.MOCK
-                if snapshot.model_mock
-                else (
-                    StatusKind.OPERATIONAL
-                    if snapshot.model_state == "ready"
-                    else StatusKind.DEGRADED
-                ),
-                detail=snapshot.model_state,
+                kind=_model_status_kind(display_state, is_mock=snapshot.model_mock),
+                detail=_model_status_detail(display_state, is_mock=snapshot.model_mock),
             ),
             tasks=tuple(_api_task_summary(task) for task in snapshot.tasks),
             events=self._event_snapshot(),

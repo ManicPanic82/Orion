@@ -143,3 +143,38 @@ def test_active_runs_are_polled_only_while_the_page_is_visible(qtbot) -> None:
 
     page.hide()
     assert page._run_timer.isActive() is False
+
+
+def test_privacy_review_dialog_handles_text_cancel_and_invalid_values(qtbot, monkeypatch) -> None:
+    from orion.experience import OutcomeClass, PrivacyState
+
+    recorder = ExperienceRecorder()
+    experience = recorder.capture_experience(
+        objective_id="objective-1", task_id="task-1", outcome=OutcomeClass.SUCCESS
+    )
+    page = ExperienceLearningPage(recorder, LearningManager(connector=MockTrainerConnector()))
+    qtbot.addWidget(page)
+    page.refresh()
+    assert page._experiences_list.count() >= 1
+    page._experiences_list.setCurrentRow(0)
+
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(page, "_show_info", lambda title, message: shown.append((title, message)))
+
+    # The input dialog returns text or None - never a (text, ok) pair.
+    monkeypatch.setattr(page, "_show_input_dialog", lambda *_a, **_k: "approved")
+    page._on_review_privacy()
+    assert recorder.get(experience.experience_id).privacy_state is PrivacyState.APPROVED
+
+    # Cancelling changes nothing (refresh clears the selection, so reselect).
+    page._experiences_list.setCurrentRow(0)
+    monkeypatch.setattr(page, "_show_input_dialog", lambda *_a, **_k: None)
+    page._on_review_privacy()
+    assert recorder.get(experience.experience_id).privacy_state is PrivacyState.APPROVED
+
+    # An unknown value is rejected with a visible message instead of raising.
+    page._experiences_list.setCurrentRow(0)
+    monkeypatch.setattr(page, "_show_input_dialog", lambda *_a, **_k: "bogus")
+    page._on_review_privacy()
+    assert recorder.get(experience.experience_id).privacy_state is PrivacyState.APPROVED
+    assert any(title == "Invalid value" for title, _message in shown)

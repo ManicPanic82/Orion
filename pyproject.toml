@@ -21,6 +21,9 @@ dev = [
   "pytest>=8.0",
   "pytest-qt>=4.5",
   "ruff>=0.17",
+  # The test suite exercises NumPy-backed audio and signal-processing paths.
+  # Keep this in the standard dev extra so a clean CI install can collect all tests.
+  "numpy>=1.26",
 ]
 voice = [
   "faster-whisper>=1.2,<2",

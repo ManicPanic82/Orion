@@ -29,12 +29,18 @@ def _recall_at(ids: list[str], relevant: str, k: int = 3) -> float:
     return 1.0 if relevant in ids[:k] else 0.0
 
 
-def test_hybrid_recall_matches_or_beats_lexical_recall(tmp_path: Path) -> None:
-    manager = MemoryManager(MemoryStore(tmp_path / "memory.db"))
-    ids = {content: manager.create_memory(content).memory_id for content in _MEMORIES}
+def _precision_at(ids: list[str], relevant: str, k: int = 3) -> float:
+    # k is the denominator: a short result list is not rewarded for padding.
+    return (1.0 if relevant in ids[:k] else 0.0) / k
 
-    lexical_scores: list[float] = []
-    hybrid_scores: list[float] = []
+
+def evaluation_metrics(manager: MemoryManager) -> dict[str, float]:
+    """Return lexical/hybrid recall and precision on the labelled queries."""
+    ids = {content: manager.create_memory(content).memory_id for content in _MEMORIES}
+    lexical_recall: list[float] = []
+    hybrid_recall: list[float] = []
+    lexical_precision: list[float] = []
+    hybrid_precision: list[float] = []
     for query, relevant_content in _LABELLED_QUERIES:
         relevant_id = ids[relevant_content]
         lexical = [
@@ -43,11 +49,23 @@ def test_hybrid_recall_matches_or_beats_lexical_recall(tmp_path: Path) -> None:
             if manager._eligible(record)
         ]
         hybrid = [record.memory_id for record in manager.search_hybrid(query, limit=3)]
-        lexical_scores.append(_recall_at(lexical, relevant_id))
-        hybrid_scores.append(_recall_at(hybrid, relevant_id))
+        lexical_recall.append(_recall_at(lexical, relevant_id))
+        hybrid_recall.append(_recall_at(hybrid, relevant_id))
+        lexical_precision.append(_precision_at(lexical, relevant_id))
+        hybrid_precision.append(_precision_at(hybrid, relevant_id))
+    count = len(_LABELLED_QUERIES)
+    return {
+        "lexical_recall@3": sum(lexical_recall) / count,
+        "hybrid_recall@3": sum(hybrid_recall) / count,
+        "lexical_precision@3": sum(lexical_precision) / count,
+        "hybrid_precision@3": sum(hybrid_precision) / count,
+    }
 
-    lexical_recall = sum(lexical_scores) / len(lexical_scores)
-    hybrid_recall = sum(hybrid_scores) / len(hybrid_scores)
 
-    assert hybrid_recall >= lexical_recall, (lexical_recall, hybrid_recall)
-    assert hybrid_recall >= 0.75, hybrid_recall
+def test_hybrid_recall_matches_or_beats_lexical_recall(tmp_path: Path) -> None:
+    manager = MemoryManager(MemoryStore(tmp_path / "memory.db"))
+    metrics = evaluation_metrics(manager)
+
+    assert metrics["hybrid_recall@3"] >= metrics["lexical_recall@3"], metrics
+    assert metrics["hybrid_recall@3"] >= 0.75, metrics
+    assert metrics["hybrid_precision@3"] >= metrics["lexical_precision@3"], metrics

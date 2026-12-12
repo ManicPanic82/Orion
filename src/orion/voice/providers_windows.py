@@ -49,6 +49,7 @@ __all__ = [
 _MODEL_ENV = "ORION_WHISPER_MODEL"
 _DEVICE_ENV = "ORION_WHISPER_DEVICE"
 _COMPUTE_ENV = "ORION_WHISPER_COMPUTE_TYPE"
+_MIC_DEVICE_ENV = "ORION_MIC_DEVICE"
 _KOKORO_MODEL_ENV = "ORION_KOKORO_MODEL"
 _KOKORO_VOICES_ENV = "ORION_KOKORO_VOICES"
 _TTS_VOICE_ENV = "ORION_TTS_VOICE"
@@ -58,6 +59,19 @@ _DEFAULT_KOKORO_MODEL = "kokoro-v1.0.onnx"
 _DEFAULT_KOKORO_VOICES = "voices-v1.0.bin"
 _DEFAULT_TTS_VOICE = "af_sarah"
 _DEFAULT_TTS_SPEED = 1.0
+
+
+def _configured_mic_device() -> int | str | None:
+    """Read the optional microphone selection: an index, a name, or nothing."""
+    value = os.environ.get(_MIC_DEVICE_ENV, "").strip()
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
 # The i7-6700K has no VNNI instructions: the int8 Kokoro export measured ~3.7x
 # slower than realtime, while the fp32 export measured ~0.4x (faster than
 # realtime). Default to fp32 and let a faster CPU opt into int8 by path.
@@ -260,12 +274,17 @@ def _transcribe_with_whisper(audio: bytes) -> Transcription:
 
 
 def create_stt_provider() -> RealSTTProvider:
-    """Build a real STT provider; unavailable when no Whisper runtime can run."""
+    """Build a real STT provider; unavailable when no Whisper runtime can run.
+
+    Availability is gated by the actual module the selected runtime needs. A
+    cached runtime name alone is not proof that the module is importable (for
+    example after a partial install), so no probe is allowed to override the
+    module check here.
+    """
     runtime = stt_runtime_name()
     required = ("whisper",) if runtime == "openai-whisper" else ("faster_whisper",)
     return RealSTTProvider(
         transcribe_fn=_transcribe_with_whisper,
-        availability_probe=whisper_available,
         required_modules=required,
     )
 
@@ -556,16 +575,68 @@ class SoundDeviceMicCapture:
     Energy-based endpointing runs on the audio callback; when speech stops it
     invokes the registered callback on a separate short-lived thread, so the
     audio thread never blocks on transcription or stream shutdown.
+
+    The input device is selectable by index or name, or via ``ORION_MIC_DEVICE``.
+    Device loss is recorded (``last_error``) and ``restart`` reopens the stream
+    instead of pretending capture is still running.
     """
 
-    def __init__(self, *, samplerate: int = _CAPTURE_RATE) -> None:
+    def __init__(
+        self,
+        *,
+        samplerate: int = _CAPTURE_RATE,
+        device: int | str | None = None,
+    ) -> None:
         self._samplerate = int(samplerate)
+        self._device = device if device is not None else _configured_mic_device()
         self._stream: Any = None
         self._frames: list[bytes] = []
         self._lock = threading.Lock()
         self._speech_end_callback: Callable[[], None] | None = None
         self._detector: Any = None
         self._end_requested = threading.Event()
+        self._last_error: str | None = None
+
+    @property
+    def device(self) -> int | str | None:
+        return self._device
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._stream is not None
+
+    @staticmethod
+    def list_input_devices() -> list[dict[str, Any]]:
+        """Enumerate input-capable devices; an empty list when none can be listed."""
+        if importlib.util.find_spec("sounddevice") is None:
+            return []
+        try:
+            import sounddevice as sd
+
+            default = getattr(getattr(sd, "default", None), "device", (None, None))
+            default_input = default[0] if isinstance(default, (tuple, list)) and default else None
+            devices: list[dict[str, Any]] = []
+            for index, item in enumerate(sd.query_devices()):
+                channels = int(item.get("max_input_channels", 0) or 0)
+                if channels <= 0:
+                    continue
+                devices.append(
+                    {
+                        "index": index,
+                        "name": str(item.get("name", "")),
+                        "channels": channels,
+                        "default_samplerate": float(item.get("default_samplerate", 0.0) or 0.0),
+                        "is_default": index == default_input,
+                    }
+                )
+            return devices
+        except Exception:
+            return []
 
     def set_speech_end_callback(self, callback: Callable[[], None] | None) -> None:
         self._speech_end_callback = callback
@@ -607,9 +678,14 @@ class SoundDeviceMicCapture:
                 return
             self._frames.clear()
             self._end_requested.clear()
+            self._last_error = None
             self._detector = SilenceDetector(sample_rate=self._samplerate)
 
-            def _callback(indata: Any, _frames: int, _time: Any, _status: Any) -> None:
+            def _callback(indata: Any, _frames: int, _time: Any, status: Any) -> None:
+                if status:
+                    # Overflow/underflow flags are throttled by the device; keep
+                    # the most recent one visible instead of dropping audio silently.
+                    self._last_error = f"audio input status: {status}"
                 chunk = bytes(indata)
                 with self._lock:
                     self._frames.append(chunk)
@@ -619,22 +695,31 @@ class SoundDeviceMicCapture:
 
             stream = None
             try:
-                stream = sd.RawInputStream(
-                    samplerate=self._samplerate,
-                    channels=1,
-                    dtype="int16",
-                    callback=_callback,
-                )
+                kwargs: dict[str, Any] = {
+                    "samplerate": self._samplerate,
+                    "channels": 1,
+                    "dtype": "int16",
+                    "callback": _callback,
+                }
+                if self._device is not None:
+                    kwargs["device"] = self._device
+                stream = sd.RawInputStream(**kwargs)
                 stream.start()
             except Exception as exc:
                 if stream is not None:
                     with contextlib.suppress(Exception):
                         stream.close()
+                self._last_error = f"microphone unavailable: {exc}"
                 raise VoiceProviderUnavailableError(
                     "microphone input device could not be opened",
                     reason=str(exc),
                 ) from exc
             self._stream = stream
+
+    def restart(self) -> None:
+        """Reopen the selected device after loss; raises if it is still gone."""
+        self.stop()
+        self.start()
 
     def stop(self) -> bytes:
         with self._lock:
@@ -646,8 +731,11 @@ class SoundDeviceMicCapture:
         if stream is not None:
             try:
                 stream.stop()
+            except Exception as exc:
+                self._last_error = f"microphone stream stop failed ({type(exc).__name__}: {exc})"
             finally:
-                stream.close()
+                with contextlib.suppress(Exception):
+                    stream.close()
         if not raw:
             return b""
         buf = io.BytesIO()

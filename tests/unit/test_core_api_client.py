@@ -168,6 +168,7 @@ def test_snapshot_is_authoritative_and_events_are_real(
     assert snapshot.state == CoreLifecycleState.READY.value
     assert snapshot.agent_mock is False
     assert snapshot.model_mock is False
+    assert snapshot.model_display_state
     assert snapshot.tasks == ()
     # Only Core's real startup event exists initially; nothing is fabricated.
     baseline = snapshot.event_cursor

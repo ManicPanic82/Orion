@@ -445,6 +445,7 @@ class OrionCore:
             "model": {
                 "mock": flags["model"],
                 "state": model_status.state.value,
+                "display_state": model_status.display_state or model_status.state.value,
                 "ready": bool(self._services.model_manager.is_ready),
                 "profile_id": model_status.active_profile_id,
                 "backend": (

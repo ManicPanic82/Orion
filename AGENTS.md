@@ -123,7 +123,7 @@ Every agent handoff must state:
 
 ## 11. Hardware and model constraints
 
-The intended resident inference GPU is an ASUS GTX 980 4 GB, not yet validated. The GTX 1660 6 GB is the existing training/evaluation GPU. Do not assume VRAM pooling. Do not assume modern PyTorch, bitsandbytes, Unsloth, or CUDA packages support Maxwell compute capability 5.2. Preserve the known-working GTX 1660 environment. Benchmark and document actual support before claiming it.
+The current documented workstation has an ASUS GTX 980 4 GB (Maxwell 5.2) alongside a GTX 1660 6 GB (Turing). The GTX 980 is validated only for the specific llama.cpp/ggml CUDA inference configuration recorded in `docs/implementation/GTX980_MAXWELL_VALIDATION.md`; this is not general Maxwell support. CTranslate2 CUDA STT fails on the GTX 980, and Ollama cannot reliably pin inference to it. Do not assume modern PyTorch, bitsandbytes, Unsloth, CTranslate2, or other CUDA packages support compute capability 5.2. Do not assume VRAM pooling. Preserve the known-working GTX 1660 training environment and benchmark actual backend/device combinations before claiming support.
 
 ## 12. User authority
 

@@ -7,16 +7,18 @@ HTTP endpoint and never downloads or loads model weights itself.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import ipaddress
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from orion.models.errors import ModelLoadError, UnsupportedBackendError
+from orion.models.errors import ModelLoadError, ModelOutOfMemoryError, UnsupportedBackendError
 from orion.models.host import BaseHostAdapter, RuntimeDescription
 from orion.models.profile import AdapterRequirement, ModelProfile
 from orion.models.state import ModelLoadState
@@ -26,6 +28,23 @@ from orion.models.state import ModelLoadState
 # so a generous default does not let an actively streaming request hang.
 _DEFAULT_REQUEST_TIMEOUT_S = 600.0
 
+# Runtime messages that mean memory exhaustion rather than a generic failure.
+# Matched case-insensitively on whole words/phrases to avoid false positives.
+_OOM_PATTERNS = tuple(
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"\bout of memory\b",
+        r"\boom\b",
+        r"cuda error:?\s*(?:out of memory|memory)",
+        r"failed to allocate",
+        r"unable to allocate",
+        r"insufficient (?:system |gpu |vram )?memory",
+        r"not enough memory",
+        r"model requires more (?:system|gpu) memory",
+        r"ggml_backend_alloc",
+    )
+)
+
 _DEFAULT_ENDPOINTS = {
     "ollama": "http://127.0.0.1:11434/v1",
     "lm_studio": "http://127.0.0.1:1234/v1",
@@ -33,6 +52,21 @@ _DEFAULT_ENDPOINTS = {
     # validated 980 deployment on a custom port.
     "llama_cpp": "http://127.0.0.1:8080/v1",
 }
+
+
+def _is_out_of_memory(detail: str) -> bool:
+    return any(pattern.search(detail) for pattern in _OOM_PATTERNS)
+
+
+def _classify_endpoint_error(detail: str) -> ModelLoadError:
+    """Turn a runtime error message into a typed, actionable failure."""
+    if _is_out_of_memory(detail):
+        return ModelOutOfMemoryError(
+            "the local model runtime ran out of memory: "
+            f"{detail[:300]} (reduce context or max_tokens, unload other models, "
+            "or use a smaller quantisation)"
+        )
+    return LocalEndpointError(f"local model request failed: {detail}")
 
 
 class LocalEndpointError(ModelLoadError):
@@ -154,6 +188,7 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
         event = cancel_event or threading.Event()
         with self._active_lock:
             self._active_event = event
+        completed = False
         try:
             payload = {
                 "model": profile.base_model.identity,
@@ -175,25 +210,48 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
                     if not line.startswith(b"data:"):
                         continue
                     data = line[5:].strip()
-                    if not data or data == b"[DONE]":
-                        if data == b"[DONE]":
-                            break
+                    if not data:
                         continue
+                    if data == b"[DONE]":
+                        completed = True
+                        break
                     try:
                         event_payload = json.loads(data)
                     except json.JSONDecodeError as exc:
                         raise LocalEndpointError(
                             "local endpoint sent malformed stream data"
                         ) from exc
+                    if not isinstance(event_payload, dict):
+                        raise LocalEndpointError("local endpoint sent a non-object stream event")
+                    error = event_payload.get("error")
+                    if error is not None:
+                        detail = self._error_detail(error)
+                        self._last_error = detail
+                        self._description.details["connection"] = "error"
+                        raise _classify_endpoint_error(detail)
                     choices = event_payload.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue
-                    delta = choices[0].get("delta", {})
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    if choice.get("finish_reason"):
+                        completed = True
+                    delta = choice.get("delta", {})
                     content = delta.get("content") if isinstance(delta, dict) else None
                     if isinstance(content, str) and content:
                         on_delta(content)
+                    if completed:
+                        # A finish reason is a complete response even if the
+                        # server never sends the optional [DONE] marker.
+                        break
             if event.is_set():
                 return
+            if not completed:
+                self._description.details["connection"] = "disconnected"
+                raise LocalEndpointError(
+                    "local model stream ended before the response completed; "
+                    "the server may have stopped or restarted"
+                )
+            self._description.details["connection"] = "connected"
         except HTTPError as exc:
             # Surface the server's own message (for example Ollama's
             # "timed out waiting for llama-server to start"), not just a code.
@@ -203,7 +261,14 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
             detail = f"HTTP {exc.code}" + (f": {body}" if body else "")
             self._last_error = detail
             self._description.details["connection"] = "error"
-            raise LocalEndpointError(f"local model request failed: {detail}") from exc
+            raise _classify_endpoint_error(detail) from exc
+        except (ConnectionError, http.client.HTTPException, TimeoutError) as exc:
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            self._description.details["connection"] = "disconnected"
+            raise LocalEndpointError(
+                "local model server disconnected during generation "
+                f"({type(exc).__name__}); restart the server or retry"
+            ) from exc
         except (URLError, OSError, ValueError) as exc:
             self._last_error = f"{type(exc).__name__}: {exc}"
             self._description.details["connection"] = "error"
@@ -214,6 +279,55 @@ class OpenAICompatibleLocalModelHost(BaseHostAdapter):
             with self._active_lock:
                 if self._active_event is event:
                     self._active_event = None
+
+    @property
+    def is_busy(self) -> bool:
+        """Whether a generation is currently streaming."""
+        with self._active_lock:
+            return self._active_event is not None
+
+    @staticmethod
+    def _error_detail(error: object) -> str:
+        if isinstance(error, dict):
+            return str(error.get("message") or error.get("error") or error)[:300]
+        return str(error)[:300]
+
+    def check_connection(self) -> bool:
+        """Probe the endpoint and confirm the configured model is still listed."""
+        profile = self._profile
+        if profile is None:
+            self._description.details["connection"] = "not connected"
+            return False
+        try:
+            models = self._available_models()
+        except Exception as exc:
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            self._description.details["connection"] = "disconnected"
+            return False
+        if profile.base_model.identity not in models:
+            self._last_error = (
+                f"model {profile.base_model.identity!r} is no longer available at the endpoint"
+            )
+            self._description.details["connection"] = "disconnected"
+            return False
+        self._last_error = None
+        self._description.details["connection"] = "connected"
+        return True
+
+    def recover(self) -> bool:
+        """Re-establish the loaded profile after a transient server failure.
+
+        This only confirms that the endpoint answers and still lists the
+        configured model; it does not fabricate a successful inference. Returns
+        False, leaving the failure visible, when recovery is not possible.
+        """
+        if self._profile is None:
+            return False
+        if not self.check_connection():
+            self._state = ModelLoadState.FAILED
+            return False
+        self._state = ModelLoadState.READY
+        return True
 
     def health_check(self):  # noqa: ANN201 - HealthCheck imported without model package cycle
         from orion.core.health import HealthCheck, HealthStatus

@@ -105,3 +105,62 @@ def test_default_manager_is_fail_closed_and_not_mock() -> None:
         pass
     else:
         raise AssertionError("a default ModelManager must not load a model")
+
+# -- honest display state --------------------------------------------------
+
+
+class _BusyHost(MockModelHost):
+    @property
+    def is_busy(self) -> bool:
+        return True
+
+
+class _DisconnectedHost(MockModelHost):
+    def describe_runtime(self):
+        description = super().describe_runtime()
+        description.details["connection"] = "disconnected"
+        return description
+
+
+class _RecoverableHost(MockModelHost):
+    def __init__(self) -> None:
+        super().__init__()
+        self.recover_calls = 0
+
+    def recover(self) -> bool:
+        self.recover_calls += 1
+        return True
+
+
+def test_display_state_reports_busy_while_generating() -> None:
+    manager = ModelManager(host=_BusyHost())
+    manager.load_profile(ModelProfile(profile_id="busy", base_model="mock-base"))
+    assert manager.display_state == "busy"
+    assert manager.status.display_state == "busy"
+    assert manager.status.as_dict()["display_state"] == "busy"
+
+
+def test_display_state_reports_unavailable_not_ready() -> None:
+    manager = ModelManager(host=_DisconnectedHost())
+    manager.load_profile(ModelProfile(profile_id="gone", base_model="mock-base"))
+    assert manager.is_ready is True
+    # A loaded profile whose endpoint is disconnected is never shown as ready.
+    assert manager.display_state == "unavailable"
+
+
+def test_display_state_reports_failure_and_unloaded() -> None:
+    assert ModelManager().display_state == "unloaded"
+    failed = ModelManager(host=MockModelHost(fail_health=True))
+    with contextlib.suppress(Exception):
+        failed.load_profile(ModelProfile(profile_id="f", base_model="mock-base"))
+    assert failed.display_state == "failed"
+
+
+def test_recover_is_bounded_and_reports_its_result() -> None:
+    host = _RecoverableHost()
+    manager = ModelManager(host=host)
+    manager.load_profile(ModelProfile(profile_id="r", base_model="mock-base"))
+    assert manager.recover() is True
+    assert host.recover_calls == 1
+    assert manager.display_state == "ready"
+    assert manager.status.last_error is None

@@ -6,6 +6,7 @@ import json
 import re
 import threading
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -288,6 +289,60 @@ class MemoryManager:
             )
             superseded += 1
         return superseded
+
+    @staticmethod
+    def _reference_time(record: MemoryRecord) -> datetime | None:
+        """The moment confidence decay starts from: verification, else creation."""
+        raw = record.verified_at or record.created_at
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except (TypeError, ValueError):
+            return None
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+
+    def decay_confidence(
+        self,
+        *,
+        half_life_days: float = 90.0,
+        floor: float = 0.1,
+        now: datetime | None = None,
+    ) -> int:
+        """Age unverified active memories toward a confidence floor.
+
+        Confidence halves every ``half_life_days`` since the record was last
+        verified (or created). Records marked ``pinned`` in metadata, and
+        records that are not eligible for recall, are left untouched. The
+        floor prevents a stale-but-valid memory from disappearing entirely.
+        Returns the number of records whose confidence changed.
+        """
+        if half_life_days <= 0:
+            raise ValueError("half_life_days must be positive")
+        if not 0.0 <= floor < 1.0:
+            raise ValueError("floor must be between 0 and 1")
+        moment = now or datetime.now(UTC)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        changed = 0
+        with self._lock:
+            for record in self.store.list_all():
+                if not self._eligible(record) or record.metadata.get("pinned") is True:
+                    continue
+                reference = self._reference_time(record)
+                if reference is None:
+                    # Unparseable timestamps must not be treated as brand new.
+                    continue
+                age_days = max(0.0, (moment - reference).total_seconds() / 86_400.0)
+                if age_days <= 0.0:
+                    continue
+                decayed = max(
+                    floor, float(record.confidence) * (0.5 ** (age_days / half_life_days))
+                )
+                if decayed >= record.confidence - 1e-9:
+                    continue
+                record.confidence = round(decayed, 6)
+                self.store.save(record)
+                changed += 1
+        return changed
 
     def retrieve_for_prompt(
         self,

@@ -452,11 +452,7 @@ def test_cancellation_terminates_and_confirms(tmp_path: Path) -> None:
         # Wait for observable child activity instead of assuming process startup
         # completes within an arbitrary timer delay on every Windows machine.
         startup_deadline = time.monotonic() + 10
-        while (
-            not beat.exists()
-            and worker.is_alive()
-            and time.monotonic() < startup_deadline
-        ):
+        while not beat.exists() and worker.is_alive() and time.monotonic() < startup_deadline:
             time.sleep(0.01)
         assert beat.exists(), "child did not start before the startup deadline"
         cancel.set()
@@ -496,21 +492,46 @@ def test_job_object_reaps_grandchildren(tmp_path: Path) -> None:
         f"open(r'{pid_file}', 'w').write(str(p.pid))\n"
         "time.sleep(30)\n",
     )
-    result = _executor(tmp_path).execute(
-        ExecutionRequest(
-            executable=sys.executable,
-            args=[str(child)],
-            working_dir=str(tmp_path),
-            timeout_s=0.9,
-        )
+    # Terminate only after the grandchild is observably running. A fixed short
+    # timeout raced cold Python startup on loaded CI machines. Timeout
+    # termination itself is covered by test_timeout_terminates_and_confirms.
+    cancel = threading.Event()
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            _executor(tmp_path).execute(
+                ExecutionRequest(
+                    executable=sys.executable,
+                    args=[str(child)],
+                    working_dir=str(tmp_path),
+                    timeout_s=30,
+                ),
+                cancel_event=cancel,
+            )
+        ),
+        daemon=True,
     )
-    assert result.timed_out is True
-    assert result.termination_confirmed is True
+    worker.start()
+    try:
+        deadline = time.monotonic() + 15
+        while not pid_file.exists() and worker.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pid_file.exists(), "grandchild was never started"
+        deadline = time.monotonic() + 5
+        while not beat.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert beat.exists(), "grandchild produced no observable activity"
+        cancel.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "execution did not finish after cancellation"
+    finally:
+        cancel.set()
+        worker.join(timeout=10)
 
-    deadline = time.monotonic() + 2.0
-    while not pid_file.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert pid_file.exists(), "grandchild was never started"
+    assert len(results) == 1
+    result = results[0]
+    assert result.cancelled is True
+    assert result.termination_confirmed is True
 
     size_after = beat.stat().st_size
     time.sleep(0.5)

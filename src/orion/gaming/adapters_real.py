@@ -151,10 +151,18 @@ class RealWindowSession:
             if not ok:
                 self._reason = "OS availability probe reported unavailable"
                 return False
-            return True
-        if self._missing_modules:
-            self._reason = "missing window capture modules: " + ", ".join(self._missing_modules)
-            return False
+        # An injected adapter owns the OS boundary: the session must not
+        # second-guess it with module checks that only apply to the concrete
+        # adapter's own lazy imports. Ask it when it can report availability.
+        report = getattr(self._adapter, "available", None)
+        if callable(report):
+            try:
+                if not report():
+                    self._reason = "OS adapter reported its runtime is unavailable"
+                    return False
+            except Exception as exc:
+                self._reason = f"OS adapter availability check failed ({type(exc).__name__})"
+                return False
         return True
 
     @property
