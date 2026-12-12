@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from orion.hardware import BenchmarkResult, HardwareManager, TelemetrySnapshot
-from orion.hardware.models import Vendor
+from orion.hardware.models import GPUInfo, Vendor
 
 
 def _fake_raw(cpu="", ram="", gpu="", os_value=None):
@@ -248,7 +248,7 @@ def test_forecasts_keep_gpu_memory_pools_separate() -> None:
         manager.record_telemetry(
             TelemetrySnapshot(
                 timestamp=timestamp,
-                gpu=__import__("orion.hardware.models", fromlist=["GPUInfo"]).GPUInfo(
+                gpu=GPUInfo(
                     name="GTX 1660", device_id="GPU-1660"
                 ),
                 vram_used_mb=used_1660,
