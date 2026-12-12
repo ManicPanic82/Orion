@@ -57,3 +57,25 @@ def test_router_tie_break_is_deterministic() -> None:
     ]
     decision = ModelRouter().route(RoutingRequest("general", 10, 10), candidates)
     assert decision.selected_profile_id == "a"
+
+
+def test_router_rejects_gpu_profile_without_a_vram_estimate() -> None:
+    candidate = ModelCandidate("unknown-vram", frozenset({"general"}), 4096)
+    decision = ModelRouter().route(
+        RoutingRequest("general", 10, 10, available_vram_mb=6000),
+        [candidate],
+    )
+    assert not decision.is_routable
+    assert "no VRAM estimate" in decision.rejected["unknown-vram"][0]
+
+
+def test_router_prefers_gpu_over_cpu_when_both_are_viable() -> None:
+    candidates = [
+        ModelCandidate("cpu", frozenset({"general"}), 4096, 0, 20, 0.9, device="cpu"),
+        ModelCandidate("gpu", frozenset({"general"}), 4096, 2048, 80, 0.8, device="gpu"),
+    ]
+    decision = ModelRouter().route(
+        RoutingRequest("general", 10, 10, available_vram_mb=4096),
+        candidates,
+    )
+    assert decision.selected_profile_id == "gpu"
