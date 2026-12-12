@@ -201,6 +201,30 @@ class MemoryManager:
         vector = self.embedder.embed(record.content)
         self.store.save_embedding(record.memory_id, self.embedder.name, vector)
 
+    def reembed_missing(self, *, limit: int = 100) -> dict[str, int]:
+        """Incrementally embed eligible memories missing the active provider vector.
+
+        This is safe to call repeatedly: vectors are namespaced by provider name,
+        so switching providers never reinterprets vectors produced by another
+        model. A failed embedding raises and leaves already completed rows intact.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        stored = self.store.load_embeddings(self.embedder.name)
+        pending = [
+            record
+            for record in self.store.list_all()
+            if self._eligible(record) and record.memory_id not in stored
+        ]
+        pending.sort(key=lambda record: record.created_at)
+        batch = pending[:limit]
+        for record in batch:
+            self._embed_and_store(record)
+        return {
+            "embedded": len(batch),
+            "remaining": max(0, len(pending) - len(batch)),
+        }
+
     def _vector_candidates(self, *, project_id: str | None = None) -> list[MemoryRecord]:
         records = [
             record
