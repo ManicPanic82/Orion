@@ -79,3 +79,48 @@ def test_router_prefers_gpu_over_cpu_when_both_are_viable() -> None:
         candidates,
     )
     assert decision.selected_profile_id == "gpu"
+
+
+def test_router_matches_independent_gpu_budgets_without_pooling_memory() -> None:
+    candidates = [
+        ModelCandidate(
+            "1660-profile", frozenset({"coding"}), 8192, 5000, 80, 0.9,
+            device_id="GPU-1660",
+        ),
+        ModelCandidate(
+            "980-profile", frozenset({"coding"}), 8192, 5000, 70, 0.9,
+            device_id="GPU-980",
+        ),
+        ModelCandidate(
+            "pooled-profile", frozenset({"coding"}), 8192, 8000, 60, 0.95,
+            device_id="GPU-1660",
+        ),
+    ]
+    decision = ModelRouter().route(
+        RoutingRequest(
+            "coding",
+            1000,
+            500,
+            available_vram_by_device={"GPU-1660": 6144, "GPU-980": 4096},
+            reserved_vram_mb=512,
+        ),
+        candidates,
+    )
+    assert decision.selected_profile_id == "1660-profile"
+    assert "980-profile" in decision.rejected
+    assert "pooled-profile" in decision.rejected
+
+
+def test_router_requires_device_identity_when_using_per_gpu_budgets() -> None:
+    candidate = ModelCandidate("unmapped", frozenset({"general"}), 4096, 1024)
+    decision = ModelRouter().route(
+        RoutingRequest(
+            "general",
+            10,
+            10,
+            available_vram_by_device={"GPU-1660": 6144},
+        ),
+        [candidate],
+    )
+    assert not decision.is_routable
+    assert "device ID" in decision.rejected["unmapped"][0]
