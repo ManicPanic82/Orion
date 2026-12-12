@@ -59,3 +59,16 @@ def test_embedding_provider_rejects_wrong_dimension_nonfinite_and_zero_vectors()
     provider._transport = lambda *_: {"embedding": [0.0, 0.0]}
     with pytest.raises(ValueError, match="zero vector"):
         provider.embed("test")
+
+
+def test_embedding_store_namespace_changes_with_model_or_dimension() -> None:
+    first = OpenAICompatibleEmbeddingProvider(
+        "http://127.0.0.1:11434/v1", "model-a", 2, transport=lambda *_: {"embedding": [1, 0]}
+    )
+    second = OpenAICompatibleEmbeddingProvider(
+        "http://127.0.0.1:11434/v1", "model-b", 2, transport=lambda *_: {"embedding": [1, 0]}
+    )
+    third = OpenAICompatibleEmbeddingProvider(
+        "http://127.0.0.1:11434/v1", "model-a", 3, transport=lambda *_: {"embedding": [1, 0, 0]}
+    )
+    assert len({first.name, second.name, third.name}) == 3
