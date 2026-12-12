@@ -58,6 +58,7 @@ class MemoryManager:
     ) -> None:
         self.store = store
         self.embedder = embedder or HashedNgramEmbedder()
+        self._last_embedding_error: str | None = None
         self.capture_enabled = capture_enabled
         self.excluded_scopes: set[str] = set(excluded_scopes or set())
         self._settings_path = Path(settings_path) if settings_path is not None else None
@@ -197,9 +198,25 @@ class MemoryManager:
             return False
         return not record.is_expired()
 
-    def _embed_and_store(self, record: MemoryRecord) -> None:
-        vector = self.embedder.embed(record.content)
-        self.store.save_embedding(record.memory_id, self.embedder.name, vector)
+    @property
+    def embedding_status(self) -> dict[str, str | bool]:
+        """Expose the active provider and its most recent failure honestly."""
+        return {
+            "provider": self.embedder.name,
+            "available": self._last_embedding_error is None,
+            "last_error": self._last_embedding_error or "",
+        }
+
+    def _embed_and_store(self, record: MemoryRecord) -> bool:
+        """Store an embedding when possible; lexical memory remains available on failure."""
+        try:
+            vector = self.embedder.embed(record.content)
+            self.store.save_embedding(record.memory_id, self.embedder.name, vector)
+        except Exception as exc:
+            self._last_embedding_error = f"{type(exc).__name__}: {exc}"
+            return False
+        self._last_embedding_error = None
+        return True
 
     def reembed_missing(self, *, limit: int = 100) -> dict[str, int]:
         """Incrementally embed eligible memories missing the active provider vector.
@@ -218,11 +235,19 @@ class MemoryManager:
         ]
         pending.sort(key=lambda record: record.created_at)
         batch = pending[:limit]
+        embedded = 0
         for record in batch:
-            self._embed_and_store(record)
+            try:
+                vector = self.embedder.embed(record.content)
+                self.store.save_embedding(record.memory_id, self.embedder.name, vector)
+            except Exception as exc:
+                self._last_embedding_error = f"{type(exc).__name__}: {exc}"
+                raise
+            self._last_embedding_error = None
+            embedded += 1
         return {
-            "embedded": len(batch),
-            "remaining": max(0, len(pending) - len(batch)),
+            "embedded": embedded,
+            "remaining": max(0, len(pending) - embedded),
         }
 
     def _vector_candidates(self, *, project_id: str | None = None) -> list[MemoryRecord]:
@@ -251,11 +276,20 @@ class MemoryManager:
             )
             if self._eligible(record)
         ]
-        query_vector = self.embedder.embed(text)
+        try:
+            query_vector = self.embedder.embed(text)
+        except Exception as exc:
+            self._last_embedding_error = f"{type(exc).__name__}: {exc}"
+            return lexical[:limit]
+        self._last_embedding_error = None
         stored = self.store.load_embeddings(self.embedder.name)
         scored: list[tuple[MemoryRecord, float]] = []
         for record in self._vector_candidates(project_id=project_id):
-            vector = stored.get(record.memory_id) or self.embedder.embed(record.content)
+            try:
+                vector = stored.get(record.memory_id) or self.embedder.embed(record.content)
+            except Exception as exc:
+                self._last_embedding_error = f"{type(exc).__name__}: {exc}"
+                continue
             score = cosine_similarity(query_vector, vector)
             if score > 0.0:
                 scored.append((record, score))
