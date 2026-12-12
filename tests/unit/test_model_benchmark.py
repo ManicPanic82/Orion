@@ -9,7 +9,6 @@ import pytest
 from orion.models.benchmark import ModelBenchmark, apply_benchmark_to_profile
 from orion.models.profile import ModelProfile
 
-
 NOW = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
 
 
