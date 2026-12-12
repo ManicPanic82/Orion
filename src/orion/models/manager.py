@@ -12,6 +12,7 @@ from orion.models.host import ModelHost
 from orion.models.host_standby import StandbyModelHost
 from orion.models.profile import BaseModelRef, ModelProfile
 from orion.models.repository import InMemoryProfileRepository, ProfileRepository
+from orion.models.routing import ModelCandidate, ModelRouter, RoutingDecision, RoutingRequest
 from orion.models.state import ModelLoadState, ModelManagerStatus
 
 
@@ -43,6 +44,8 @@ class ModelManager:
         self._state = ModelLoadState.UNLOADED
         self._last_error: str | None = None
         self._recovering = False
+        self._router = ModelRouter()
+        self._last_routing_decision: RoutingDecision | None = None
 
     # -- properties ------------------------------------------------------
 
@@ -123,6 +126,11 @@ class ModelManager:
                 return "unavailable"
             return "ready"
         return self._state.value
+
+    @property
+    def last_routing_decision(self) -> RoutingDecision | None:
+        """Most recent deterministic routing result, including rejection reasons."""
+        return self._last_routing_decision
 
     @property
     def status(self) -> ModelManagerStatus:
@@ -341,6 +349,53 @@ class ModelManager:
                 self._last_error or getattr(self._host, "_last_error", None) or "model unavailable"
             )
         return ok
+
+    def route_and_load(
+        self,
+        request: RoutingRequest,
+        candidates: Iterable[ModelCandidate],
+        *,
+        preferred_profile_id: str | None = None,
+    ) -> RoutingDecision:
+        """Select and load a model using fresh caller-supplied runtime facts.
+
+        A preferred profile is a hard user override, not permission to bypass
+        task, context, health, latency or memory constraints. It is evaluated
+        alone and fails closed when it is not eligible. Candidate measurements
+        are deliberately supplied by the caller; this method never guesses
+        VRAM, device identity or model performance from a profile name.
+        """
+        available = list(candidates)
+        if preferred_profile_id is not None:
+            available = [
+                candidate
+                for candidate in available
+                if candidate.profile_id == preferred_profile_id
+            ]
+        decision = self._router.route(request, available)
+        self._last_routing_decision = decision
+        if not decision.is_routable or decision.candidate is None:
+            return decision
+        profile = self.get_profile(decision.candidate.profile_id)
+        self.load_profile(profile)
+        return decision
+
+    def generate_for_task(
+        self,
+        prompt: str,
+        request: RoutingRequest,
+        candidates: Iterable[ModelCandidate],
+        *,
+        preferred_profile_id: str | None = None,
+        **kwargs: Any,
+    ) -> str:
+        """Route, load and generate for one task without bypassing safety checks."""
+        decision = self.route_and_load(
+            request, candidates, preferred_profile_id=preferred_profile_id
+        )
+        if not decision.is_routable:
+            raise ModelLoadError(f"no model can serve task: {decision.reason}")
+        return self.generate(prompt, **kwargs)
 
     def generate(self, prompt: str, **kwargs: Any) -> str:
         if not self.is_ready:
