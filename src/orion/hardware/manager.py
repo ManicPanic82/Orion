@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 from orion.hardware.forecast import (
     ResourceForecast,
     ResourceSample,
-    forecast_resource_pressure as _forecast_resource_pressure,
+    forecast_resource_pressure,
 )
 from orion.hardware.models import (
     BenchmarkResult,
@@ -236,7 +236,7 @@ class HardwareManager:
             timestamped.append((timestamp, snapshot))
         timestamped.sort(key=lambda item: item[0])
         if not timestamped:
-            return _forecast_resource_pressure(
+            return forecast_resource_pressure(
                 [],
                 horizon_seconds=horizon_seconds,
                 reserve_mb=reserve_mb,
