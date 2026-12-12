@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from orion.config.settings import Settings
 from orion.config.store import SettingsStore
+from orion.core.composition import routing_benchmark_is_fresh
 from orion.models.llama_server import LlamaServerRuntime
 from orion.models.manager import ModelManager
 from orion.state.models import StatusKind
@@ -189,6 +190,20 @@ class ModelManagerPage(QWidget):
         self._list.clear()
         for profile in self._vm.profiles():
             base = profile.base_model.identity or "<unnamed base model>"
+            metadata = getattr(profile, "metadata", {}) or {}
+            routing = metadata.get("routing") if isinstance(metadata, dict) else None
+            if not isinstance(routing, dict):
+                routing_detail = "Routing: not configured"
+            elif not routing_benchmark_is_fresh(routing):
+                routing_detail = "Routing: benchmark evidence missing or stale"
+            else:
+                device = str(routing.get("device", "unknown")).upper()
+                gpu = str(routing.get("gpu_uuid", "") or "not applicable")
+                memory = routing.get("estimated_vram_mb", "unknown")
+                routing_detail = (
+                    f"Routing: benchmark-backed · {device} · GPU {gpu} · "
+                    f"estimated VRAM {memory} MiB"
+                )
             item = QListWidgetItem(
                 f"{profile.profile_id or profile.name}\n"
                 f"  Base: {base} · Adapter: {profile.adapter.requirement.value}"
@@ -197,6 +212,7 @@ class ModelManagerPage(QWidget):
                     if profile.quantisation != "none"
                     else ""
                 )
+                + f"\n  {routing_detail}"
             )
             item.setData(Qt.ItemDataRole.UserRole, profile.profile_id or profile.name)
             self._list.addItem(item)
