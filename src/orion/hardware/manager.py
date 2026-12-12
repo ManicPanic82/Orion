@@ -92,6 +92,7 @@ class HardwareManager:
     def __init__(self) -> None:
         self._inventory: HardwareInventory | None = None
         self._telemetry: deque[TelemetrySnapshot] = deque(maxlen=_MAX_TELEMETRY)
+        self._telemetry_lock = threading.RLock()
         self._benchmarks: list[BenchmarkResult] = []
         self._telemetry_refresh_lock = threading.Lock()
 
@@ -230,11 +231,13 @@ class HardwareManager:
         return self._inventory
 
     def record_telemetry(self, snap: TelemetrySnapshot) -> TelemetrySnapshot:
-        self._telemetry.append(snap)
+        with self._telemetry_lock:
+            self._telemetry.append(snap)
         return snap
 
     def get_telemetry(self) -> list[TelemetrySnapshot]:
-        return list(self._telemetry)
+        with self._telemetry_lock:
+            return list(self._telemetry)
 
     def request_telemetry_refresh(self) -> bool:
         """Schedule one non-blocking telemetry refresh if none is already running.
@@ -349,7 +352,7 @@ class HardwareManager:
         or estimated hardware readings are inserted.
         """
         timestamped: list[tuple[float, TelemetrySnapshot]] = []
-        for snapshot in self._telemetry:
+        for snapshot in self.get_telemetry():
             if gpu_device_id is None and snapshot.gpu is not None:
                 continue
             if gpu_device_id is not None and (
