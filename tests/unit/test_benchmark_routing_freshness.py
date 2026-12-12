@@ -1,5 +1,7 @@
 """Runtime routing must reject missing, stale and malformed benchmark evidence."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
 
 from orion.core.composition import routing_benchmark_is_fresh
