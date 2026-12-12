@@ -41,9 +41,11 @@ automatic routing.
 The existing `MemoryManager` already accepts an injected embedder, so this
 provider can be enabled by configuration without changing storage semantics.
 The default remains deterministic hashed n-gram retrieval until an operator
-explicitly configures and validates a local embedding model. Existing vectors
-are namespaced by provider name; changing provider does not reinterpret old
-vectors.
+explicitly configures and validates a local embedding model. Embedding storage
+names are derived from model identity and vector dimension; changing provider
+does not reinterpret old vectors. `MemoryManager.reembed_missing()` adds a
+bounded, repeatable batch path to populate the new provider namespace without
+blocking startup.
 
 ### Resource pressure forecasting
 
@@ -83,8 +85,9 @@ validation is implied by these unit tests.
 3. Add provider configuration for the loopback embedding endpoint and model.
    Keep hashed n-gram as fail-safe fallback only when the user has opted in to
    fallback; report which embedder is active.
-4. Re-embed eligible memories incrementally when the configured embedding
-   provider changes. Do not block startup or alter memory provenance.
+4. Wire `reembed_missing()` into an explicit background maintenance job when
+   the configured embedding provider changes. Do not block startup or alter
+   memory provenance.
 5. Surface resource forecasts in System Monitor with clear unknown/stale states.
    Do not let forecasts autonomously kill or unload a user task.
 6. Complete Qwen 3.5 4B prompt/plan evaluation, including multi-turn grounding,
