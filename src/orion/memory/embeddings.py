@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, ProxyHandler, build_opener
 
 __all__ = [
     "EmbeddingProvider",
@@ -135,8 +135,15 @@ class OpenAICompatibleEmbeddingProvider:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        class _NoRedirectHandler(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, new_url):
+                return None
+
+        # Memory content must never escape through environment proxies or a
+        # redirect, even though the configured origin is loopback-only.
+        opener = build_opener(ProxyHandler({}), _NoRedirectHandler())
         try:
-            with urlopen(request, timeout=timeout_s) as response:
+            with opener.open(request, timeout=timeout_s) as response:
                 result = json.loads(response.read(8 * 1024 * 1024))
         except (OSError, URLError, ValueError) as exc:
             raise RuntimeError(f"local embedding request failed: {exc}") from exc
