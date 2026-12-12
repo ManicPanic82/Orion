@@ -287,3 +287,30 @@ def test_snapshot_task_window_is_bounded_but_keeps_active_tasks(tmp_path) -> Non
     assert "task-0009" not in ids
     # Chronological order is preserved for the window that is returned.
     assert ids[1:] == sorted(ids[1:])
+
+
+
+def test_core_accepts_explicit_memory_embedding_provider(tmp_path) -> None:
+    class LocalEmbedder:
+        name = "test-local-embedder"
+        dimension = 3
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            return (1.0, 0.0, 0.0)
+
+    embedder = LocalEmbedder()
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        memory_embedder=embedder,
+    )
+
+    assert services.memory_manager.embedder is embedder
+    assert services.memory_manager.embedding_status["provider"] == "test-local-embedder"
+
+
+def test_core_defaults_to_offline_memory_embedding_provider(tmp_path) -> None:
+    from orion.memory.embeddings import HashedNgramEmbedder
+
+    services = build_default_services(db_path=tmp_path / "orion.db")
+
+    assert isinstance(services.memory_manager.embedder, HashedNgramEmbedder)
