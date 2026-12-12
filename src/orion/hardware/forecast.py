@@ -5,10 +5,10 @@ values are measurements. The caller owns sampling, freshness checks and UI.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from math import isfinite
 from statistics import fmean
-from typing import Iterable
 
 
 @dataclass(frozen=True, slots=True)
