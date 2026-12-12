@@ -306,6 +306,11 @@ class Settings:
             )
         )
 
+        ui = UiSettings(
+            tray_notice_shown=_bool(ui_raw, "ui", "tray_notice_shown", False, problems),
+            auto_model_routing=_bool(ui_raw, "ui", "auto_model_routing", False, problems),
+        )
+
         startup = StartupSettings(
             enabled=_bool(startup_raw, "startup", "enabled", False, problems),
             prompted=_bool(startup_raw, "startup", "prompted", False, problems),
