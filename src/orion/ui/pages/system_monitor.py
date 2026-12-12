@@ -96,7 +96,9 @@ class SystemMonitorPage(QWidget):
             self._rows.append((row_label.lower(), value))
         outer.addWidget(card)
 
-        telemetry_card = Card("Telemetry", "Latest recorded telemetry snapshot.", self)
+        telemetry_card = Card(
+            "Telemetry", "Latest measured RAM and per-device GPU memory usage.", self
+        )
         self._telemetry_lines: list[QLabel] = []
         for row_label in (
             "VRAM total (MiB)",
@@ -273,6 +275,7 @@ class SystemMonitorPage(QWidget):
     def _inventory_failed(self, _operation: str, message: str) -> None:
         self._inventory_worker = None
         self._capability_label.setText(f"Hardware capability unavailable: {message[:200]}")
+        self._forecast_label.setText("Forecast unavailable: hardware telemetry collection failed.")
         for label, value in self._rows:
             if label == "gpu(s)":
                 value.setText(f"inventory failed: {message[:200]}")
