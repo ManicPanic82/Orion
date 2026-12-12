@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 DeltaCallback = Callable[[str], None]
 RoutingProvider = Callable[
-    [int, int], tuple[RoutingRequest, list[ModelCandidate]] | None
+    [int, int, str], tuple[RoutingRequest, list[ModelCandidate]] | None
 ]
 
 # The character budget in ``_context`` remains authoritative; this only bounds
@@ -167,7 +167,11 @@ class ConversationManager:
                     + 512,
                 )
                 output_tokens = self.model_manager.active_profile.generation_limit
-                routing = self.routing_provider(\n                    estimated_input_tokens, output_tokens, classify_task(user_text)\n                )
+                routing = self.routing_provider(
+                    estimated_input_tokens,
+                    output_tokens,
+                    classify_task(user_text),
+                )
                 if routing is not None:
                     routing_request, routing_candidates = routing
                     # A rejected route prevents a model switch. The already loaded,
