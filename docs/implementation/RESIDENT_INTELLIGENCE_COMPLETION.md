@@ -34,7 +34,9 @@ automatic routing.
 - It supports the standard OpenAI-compatible `/embeddings` response shape and
   a direct embedding response shape.
 - The endpoint must be loopback-only. Memory text is private and must not be
-  sent to an arbitrary remote embedding service by default.
+  sent to an arbitrary remote embedding service by default. The HTTP transport
+  bypasses environment proxies and refuses redirects to prevent accidental
+  memory egress.
 - Model, dimension and timeout are explicit. Responses are checked for exact
   dimensions, numeric finite values and non-zero norm, then normalised.
 - The transport is injectable for deterministic tests and alternative local
