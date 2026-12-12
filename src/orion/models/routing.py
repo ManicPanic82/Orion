@@ -24,6 +24,7 @@ class ModelCandidate:
     device: str = "gpu"
     available: bool = True
     health_state: str = "ready"
+    device_id: str = ""
 
     def __post_init__(self) -> None:
         if not self.profile_id.strip():
@@ -46,6 +47,7 @@ class RoutingRequest:
     input_tokens: int
     output_tokens: int
     available_vram_mb: int | None = None
+    available_vram_by_device: Mapping[str, int] | None = None
     reserved_vram_mb: int = 512
     latency_budget_ms: float | None = None
     minimum_quality: float = 0.0
@@ -58,6 +60,10 @@ class RoutingRequest:
             raise ValueError("token counts cannot be negative")
         if self.available_vram_mb is not None and self.available_vram_mb < 0:
             raise ValueError("available_vram_mb cannot be negative")
+        if self.available_vram_by_device is not None:
+            for device_id, memory_mb in self.available_vram_by_device.items():
+                if not str(device_id).strip() or isinstance(memory_mb, bool) or memory_mb < 0:
+                    raise ValueError("per-device VRAM budgets require non-empty IDs and non-negative MiB")
         if self.reserved_vram_mb < 0:
             raise ValueError("reserved_vram_mb cannot be negative")
         if self.latency_budget_ms is not None and (
@@ -116,19 +122,25 @@ class ModelRouter:
                 )
             if candidate.quality_score < request.minimum_quality:
                 reasons.append("quality score is below the requested minimum")
-            if (
-                candidate.device in {"gpu", "hybrid"}
-                and request.available_vram_mb is not None
-                and candidate.estimated_vram_mb <= 0
-            ):
-                reasons.append("no VRAM estimate is available for this GPU profile")
-            elif (
-                candidate.device in {"gpu", "hybrid"}
-                and request.available_vram_mb is not None
-                and candidate.estimated_vram_mb
-                > max(0, request.available_vram_mb - request.reserved_vram_mb)
-            ):
-                reasons.append("estimated VRAM exceeds the available budget after reserve")
+            if candidate.device in {"gpu", "hybrid"}:
+                budget = request.available_vram_mb
+                if request.available_vram_by_device is not None:
+                    if not candidate.device_id:
+                        reasons.append("GPU profile has no device ID for per-device VRAM matching")
+                        budget = None
+                    elif candidate.device_id not in request.available_vram_by_device:
+                        reasons.append("no live VRAM budget exists for the candidate GPU device")
+                        budget = None
+                    else:
+                        budget = request.available_vram_by_device[candidate.device_id]
+                if budget is not None and candidate.estimated_vram_mb <= 0:
+                    reasons.append("no VRAM estimate is available for this GPU profile")
+                elif (
+                    budget is not None
+                    and candidate.estimated_vram_mb
+                    > max(0, budget - request.reserved_vram_mb)
+                ):
+                    reasons.append("estimated VRAM exceeds this GPU's available budget after reserve")
             if (
                 request.latency_budget_ms is not None
                 and candidate.estimated_latency_ms > request.latency_budget_ms
