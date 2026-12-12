@@ -136,15 +136,17 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
 
         fresh_snapshots = fresh_gpu_snapshots()
         if has_gpu_profile and not fresh_snapshots:
-            collector = getattr(hardware_manager, "collect_telemetry", None)
-            if callable(collector):
+            refresh = getattr(hardware_manager, "request_telemetry_refresh", None)
+            if callable(refresh):
                 try:
-                    collector()
+                    refresh()
                 except Exception:
                     # A failed read is not a reason to invent a budget. The
-                    # candidate will be rejected below when no fresh sample
-                    # can be obtained.
+                    # candidate is rejected until a fresh sample is recorded.
                     pass
+            # Do not wait for the background PowerShell query here. If the
+            # current snapshot is stale, this turn safely retains the active
+            # model and a later turn can use the refreshed sample.
             fresh_snapshots = fresh_gpu_snapshots()
 
         budgets: dict[str, int] = {}
