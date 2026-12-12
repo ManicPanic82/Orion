@@ -6,6 +6,7 @@ import json
 import platform
 import sys
 from collections import deque
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from orion.hardware.capability import (
@@ -17,6 +18,11 @@ from orion.hardware.capability import (
 
 if TYPE_CHECKING:
     from orion.models.host_real import BackendCapabilityProbe
+from orion.hardware.forecast import (
+    ResourceForecast,
+    ResourceSample,
+    forecast_resource_pressure as _forecast_resource_pressure,
+)
 from orion.hardware.models import (
     BenchmarkResult,
     EnvironmentManifest,
@@ -207,6 +213,52 @@ class HardwareManager:
 
     def get_telemetry(self) -> list[TelemetrySnapshot]:
         return list(self._telemetry)
+
+    def forecast_resource_pressure(
+        self,
+        *,
+        horizon_seconds: float = 60.0,
+        reserve_mb: float = 512.0,
+        minimum_samples: int = 3,
+    ) -> ResourceForecast:
+        """Forecast near-term memory pressure from recorded real telemetry.
+
+        Snapshots without parseable timestamps are ignored. The forecast is
+        unknown until enough timestamped samples exist; no synthetic samples
+        or estimated hardware readings are inserted.
+        """
+        timestamped: list[tuple[float, TelemetrySnapshot]] = []
+        for snapshot in self._telemetry:
+            try:
+                timestamp = datetime.fromisoformat(snapshot.timestamp).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                continue
+            timestamped.append((timestamp, snapshot))
+        timestamped.sort(key=lambda item: item[0])
+        if not timestamped:
+            return _forecast_resource_pressure(
+                [],
+                horizon_seconds=horizon_seconds,
+                reserve_mb=reserve_mb,
+                minimum_samples=minimum_samples,
+            )
+        origin = timestamped[0][0]
+        samples = [
+            ResourceSample(
+                elapsed_seconds=timestamp - origin,
+                ram_used_mb=snapshot.ram_used_mb,
+                ram_total_mb=snapshot.ram_total_mb,
+                vram_used_mb=snapshot.vram_used_mb,
+                vram_total_mb=snapshot.vram_total_mb,
+            )
+            for timestamp, snapshot in timestamped
+        ]
+        return _forecast_resource_pressure(
+            samples,
+            horizon_seconds=horizon_seconds,
+            reserve_mb=reserve_mb,
+            minimum_samples=minimum_samples,
+        )
 
     def record_benchmark(self, result: BenchmarkResult) -> BenchmarkResult:
         self._benchmarks.append(result)
