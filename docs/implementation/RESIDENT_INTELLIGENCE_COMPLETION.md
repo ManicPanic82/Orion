@@ -10,8 +10,10 @@ implemented library functionality from application wiring and live validation.
 ### Deterministic model routing
 
 - `orion.models.routing.ModelRouter` selects among caller-supplied candidates.
-- Requests include task class, prompt/output token budget, available VRAM,
-  reserved VRAM, latency budget, minimum quality and excluded profiles.
+- Requests include task class, prompt/output token budget, either a single
+  selected-device VRAM budget or explicit per-device VRAM budgets, reserved
+  VRAM, latency budget, minimum quality and excluded profiles.
+- Per-device routing requires a matching GPU UUID on each candidate.
 - Candidate eligibility checks health, task support, context capacity, quality,
   latency and per-device VRAM budget.
 - GPU profiles require an explicit positive VRAM estimate whenever a live VRAM
