@@ -36,6 +36,14 @@ does not switch models and retains the already loaded model for the turn.
 Input-token sizing is a conservative character-based estimate plus a fixed
 system-prompt allowance; it is not tokenizer-exact.
 
+Conversation routing now uses `orion.conversations.task_classifier`, a fast,
+deterministic classifier for `coding`, `research`, `reasoning`,
+`summarization` and `general`. Clear keyword/intent signals select a
+specialist label; ambiguous or conflicting signals remain `general`.
+Classification is local and does not call a model, access the network, grant
+capabilities or change execution permissions. The classifier accepts a
+validated explicit task label for future trusted metadata integrations.
+
 ### Local semantic embedding adapter
 
 - `OpenAICompatibleEmbeddingProvider` implements the existing
@@ -91,6 +99,7 @@ New unit coverage:
 - `tests/unit/test_memory_embeddings_provider.py`
 - `tests/unit/test_resource_forecast.py`
 - additional tests in `tests/unit/test_hardware.py`
+- `tests/unit/test_task_classifier.py` and resident conversation routing tests
 
 GitHub Actions runs are the authoritative clean-Windows validation. Do not mark
 this branch green until the latest branch-head run completes successfully.
