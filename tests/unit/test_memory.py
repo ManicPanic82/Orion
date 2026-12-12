@@ -157,3 +157,38 @@ def test_retrieve_for_prompt_excludes_secret_deleted_superseded_and_excluded(
     assert deleted.memory_id not in ids
     assert excluded.memory_id not in ids
     assert old.memory_id not in ids
+
+
+def test_reembed_missing_is_bounded_repeatable_and_skips_ineligible(tmp_path: Path) -> None:
+    class TestEmbedder:
+        name = "test-embedding-model-v1"
+        dimension = 2
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            return (1.0, 0.0)
+
+    store = MemoryStore(tmp_path / "reembed.db")
+    original = MemoryManager(store)
+    first = original.create_memory("first active fact")
+    second = original.create_memory("second active fact")
+    deleted = original.create_memory("deleted fact")
+    original.delete(deleted.memory_id)
+
+    replacement = MemoryManager(store, embedder=TestEmbedder())
+    result = replacement.reembed_missing(limit=1)
+    assert result == {"embedded": 1, "remaining": 1}
+    result = replacement.reembed_missing(limit=10)
+    assert result == {"embedded": 1, "remaining": 0}
+    assert replacement.reembed_missing(limit=10) == {"embedded": 0, "remaining": 0}
+    assert store.load_embeddings("test-embedding-model-v1").keys() == {
+        first.memory_id,
+        second.memory_id,
+    }
+
+
+def test_reembed_missing_rejects_unbounded_batch_size(tmp_path: Path) -> None:
+    manager = MemoryManager(MemoryStore(tmp_path / "reembed-limit.db"))
+    import pytest
+
+    with pytest.raises(ValueError):
+        manager.reembed_missing(limit=1001)
