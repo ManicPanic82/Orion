@@ -55,13 +55,21 @@ blocking startup.
   sample minimum is not met.
 - Warnings and critical states distinguish forecast reserve pressure from a
   current reserve breach.
+- `HardwareManager.collect_telemetry()` reads Windows RAM usage and each
+  NVIDIA GPU's VRAM usage separately through read-only WMI and nvidia-smi
+  queries. It records one RAM sample and one sample per GPU, never sums
+  independent VRAM pools, and records nothing when RAM measurements are
+  unavailable or invalid.
 - `HardwareManager.forecast_resource_pressure()` builds forecasts only from
-  recorded telemetry. Invalid timestamps are ignored; no readings are
-  fabricated.
+  recorded timestamped telemetry and can forecast RAM or one GPU UUID at a
+  time. Invalid timestamps are ignored; no readings are fabricated.
+- System Monitor refresh now collects actual usage telemetry, displays VRAM
+  per GPU, and surfaces RAM/per-GPU forecast status, sample count, horizon and
+  headroom. Insufficient data is shown as unknown.
 
-This is an analysis API, not a predictive guarantee. It is not yet surfaced in
-the System Monitor UI or used to automatically start/stop inference. The UI
-must label forecasts as estimates and display sample count and horizon.
+This is an estimate, not a predictive guarantee. It does not automatically
+start/stop inference or kill a task. The live Windows/NVIDIA collection still
+requires validation on the target workstation.
 
 ## Validation
 
@@ -88,8 +96,9 @@ validation is implied by these unit tests.
 4. Wire `reembed_missing()` into an explicit background maintenance job when
    the configured embedding provider changes. Do not block startup or alter
    memory provenance.
-5. Surface resource forecasts in System Monitor with clear unknown/stale states.
-   Do not let forecasts autonomously kill or unload a user task.
+5. Validate live telemetry collection on the target Windows workstation,
+   including multi-GPU UUID matching, stale-data behaviour and nvidia-smi
+   failure. Do not let forecasts autonomously kill or unload a user task.
 6. Complete Qwen 3.5 4B prompt/plan evaluation, including multi-turn grounding,
    malformed tool arguments, cancellation and recovery.
 7. Complete specialist delegation through a configured external transport.
