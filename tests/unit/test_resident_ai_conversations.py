@@ -157,6 +157,7 @@ def test_conversation_injects_recalled_rag_memories_and_omits_secrets(tmp_path):
 
 def test_conversation_routes_before_streaming_when_provider_supplies_candidates(tmp_path):
     manager, host = _manager(tmp_path)
+    manager.routing_enabled = True
     manager.routing_provider = lambda input_tokens, output_tokens, task: (
         RoutingRequest(task=task, input_tokens=input_tokens, output_tokens=output_tokens),
         [
