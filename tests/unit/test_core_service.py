@@ -339,6 +339,9 @@ def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
                 "estimated_vram_mb": 1800,
                 "estimated_latency_ms": 80,
                 "quality_score": 0.8,
+                "benchmark_id": "test-benchmark",
+                "benchmark_measured_at": datetime.now(UTC).isoformat(),
+                "benchmark_max_age_days": 30,
             }
         },
     )
