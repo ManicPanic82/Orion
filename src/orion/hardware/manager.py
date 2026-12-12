@@ -7,6 +7,7 @@ import platform
 import sys
 from collections import deque
 from datetime import datetime
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from orion.hardware.capability import (
@@ -255,7 +256,7 @@ class HardwareManager:
                 parsed = float(str(value).replace(",", "").strip())
             except (TypeError, ValueError):
                 return None
-            return parsed if parsed >= 0 else None
+            return parsed if isfinite(parsed) and parsed >= 0 else None
 
         ram_total = number(raw.get("ram_total_mb"))
         ram_used = number(raw.get("ram_used_mb"))
