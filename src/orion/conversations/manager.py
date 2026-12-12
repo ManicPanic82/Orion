@@ -37,6 +37,9 @@ if TYPE_CHECKING:
     from orion.memory.manager import MemoryManager
 
 DeltaCallback = Callable[[str], None]
+RoutingProvider = Callable[
+    [int, int], tuple[RoutingRequest, list[ModelCandidate]] | None
+]
 
 # The character budget in ``_context`` remains authoritative; this only bounds
 # how many rows are read from SQLite on each turn.
@@ -55,7 +58,7 @@ class ConversationManager:
         memory_manager: MemoryManager | None = None,
         capability_executor: object | None = None,
         task_agent: object | None = None,
-        routing_provider: Callable[[int, int], tuple[RoutingRequest, list[ModelCandidate]] | None] | None = None,
+        routing_provider: RoutingProvider | None = None,
     ) -> None:
         self.store = store
         self.model_manager = model_manager
