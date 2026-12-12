@@ -157,8 +157,8 @@ def test_conversation_injects_recalled_rag_memories_and_omits_secrets(tmp_path):
 
 def test_conversation_routes_before_streaming_when_provider_supplies_candidates(tmp_path):
     manager, host = _manager(tmp_path)
-    manager.routing_provider = lambda input_tokens, output_tokens: (
-        RoutingRequest(task="general", input_tokens=input_tokens, output_tokens=output_tokens),
+    manager.routing_provider = lambda input_tokens, output_tokens, task: (
+        RoutingRequest(task=task, input_tokens=input_tokens, output_tokens=output_tokens),
         [
             ModelCandidate(
                 profile_id="test",
@@ -171,7 +171,7 @@ def test_conversation_routes_before_streaming_when_provider_supplies_candidates(
         ],
     )
 
-    _one_turn(manager, host, "Please explain this system.")
+    _one_turn(manager, host, "Please debug this Python function and fix the bug.")
 
     decision = manager.model_manager.last_routing_decision
     assert decision is not None
