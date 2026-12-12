@@ -25,10 +25,18 @@ implemented library functionality from application wiring and live validation.
 The router is integrated with `ModelManager` and the resident conversation
 pipeline. `ConversationManager` requests a fresh candidate snapshot before
 generation and routes only when profiles explicitly opt in through
-`metadata.routing`. Required fields are `supported_tasks`, `device`,
-`estimated_latency_ms` and `quality_score`; GPU/hybrid candidates additionally
-require `gpu_uuid` and a positive `estimated_vram_mb`. GPU budgets are derived
-from per-device telemetry no older than 30 seconds, with a 512 MiB reserve.
+`metadata.routing`. Routing metadata must be generated from a validated
+`orion.models.benchmark.ModelBenchmark` record, not hand-entered estimates.
+The record must match the profile's model identity, revision, exact SHA-256,
+backend, quantisation and context coverage. The runtime provider independently
+rejects missing, malformed, stale or future-dated benchmark evidence; the
+maximum benchmark age is 30 days. Required routing fields are
+`supported_tasks`, `device`, `estimated_latency_ms` and `quality_score`;
+GPU/hybrid candidates additionally require `gpu_uuid` and a positive
+`estimated_vram_mb`. GPU budgets are derived from per-device telemetry no
+older than 30 seconds, with a 512 MiB reserve. See
+[`MODEL_BENCHMARK_FORMAT.md`](MODEL_BENCHMARK_FORMAT.md) for the artifact
+schema and profile attachment process.
 Unknown/stale GPU measurements reject that candidate rather than treating
 unknown memory as free. If no profile has routing metadata, the existing loaded
 model remains in use. If candidates are present but none is eligible, Orion
