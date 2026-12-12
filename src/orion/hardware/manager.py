@@ -64,6 +64,23 @@ _INVENTORY_SCRIPT = (
     "[pscustomobject]$result | ConvertTo-Json -Compress -Depth 4"
 )
 
+
+# Read-only live memory telemetry. NVIDIA VRAM is reported per physical GPU;
+# values are never summed into a fictitious shared memory pool.
+_TELEMETRY_SCRIPT = (
+    "$os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue;"
+    "$ramTotal = 0; $ramUsed = 0;"
+    "if ($os) { $ramTotal = [math]::Round($os.TotalVisibleMemorySize / 1024, 0); "
+    "$ramUsed = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024, 0) };"
+    "$gpus = @(); $tool = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue;"
+    "if ($tool) { $rows = & $tool.Source --query-gpu=name,memory.used,memory.total,uuid "
+    "--format=csv,noheader,nounits; foreach ($line in $rows) { "
+    "$parts = $line -split ',\\s*'; if ($parts.Count -ge 4) { "
+    "$gpus += [pscustomobject]@{ name=$parts[0]; used=$parts[1]; total=$parts[2]; uuid=$parts[3] } } } };"
+    "[pscustomobject]@{ ram_total_mb=$ramTotal; ram_used_mb=$ramUsed; gpus=$gpus } "
+    "| ConvertTo-Json -Compress -Depth 4"
+)
+
 _MAX_TELEMETRY = 1000
 
 
@@ -214,12 +231,83 @@ class HardwareManager:
     def get_telemetry(self) -> list[TelemetrySnapshot]:
         return list(self._telemetry)
 
+    def collect_telemetry(self) -> list[TelemetrySnapshot]:
+        """Collect actual RAM and per-NVIDIA-GPU memory usage on Windows.
+
+        If the operating-system memory query fails, no snapshot is recorded.
+        A RAM-only snapshot is retained separately from each GPU snapshot so
+        forecasts never combine independent VRAM pools.
+        """
+        raw_text = self._run_query(_TELEMETRY_SCRIPT, timeout=15.0)
+        if not raw_text:
+            return []
+        try:
+            raw = json.loads(raw_text)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(raw, dict):
+            return []
+
+        def number(value: Any) -> float | None:
+            try:
+                parsed = float(str(value).replace(",", "").strip())
+            except (TypeError, ValueError):
+                return None
+            return parsed if parsed >= 0 else None
+
+        ram_total = number(raw.get("ram_total_mb"))
+        ram_used = number(raw.get("ram_used_mb"))
+        if ram_total is None or ram_used is None or ram_total <= 0 or ram_used > ram_total:
+            return []
+
+        timestamp = datetime.now().astimezone().isoformat()
+        snapshots = [
+            TelemetrySnapshot(
+                timestamp=timestamp,
+                ram_used_mb=ram_used,
+                ram_total_mb=ram_total,
+            )
+        ]
+        gpu_rows = raw.get("gpus", [])
+        if isinstance(gpu_rows, dict):
+            gpu_rows = [gpu_rows]
+        if isinstance(gpu_rows, list):
+            for item in gpu_rows:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                used = number(item.get("used"))
+                total = number(item.get("total"))
+                device_id = str(item.get("uuid") or "").strip()
+                if not name or used is None or total is None or total <= 0 or used > total:
+                    continue
+                gpu = GPUInfo(
+                    name=name,
+                    vendor=_vendor_for_name(name),
+                    memory_mb=int(total),
+                    device_id=device_id,
+                )
+                snapshots.append(
+                    TelemetrySnapshot(
+                        timestamp=timestamp,
+                        gpu=gpu,
+                        vram_used_mb=used,
+                        vram_total_mb=total,
+                        ram_used_mb=ram_used,
+                        ram_total_mb=ram_total,
+                    )
+                )
+        for snapshot in snapshots:
+            self.record_telemetry(snapshot)
+        return snapshots
+
     def forecast_resource_pressure(
         self,
         *,
         horizon_seconds: float = 60.0,
         reserve_mb: float = 512.0,
         minimum_samples: int = 3,
+        gpu_device_id: str | None = None,
     ) -> ResourceForecast:
         """Forecast near-term memory pressure from recorded real telemetry.
 
@@ -229,6 +317,12 @@ class HardwareManager:
         """
         timestamped: list[tuple[float, TelemetrySnapshot]] = []
         for snapshot in self._telemetry:
+            if gpu_device_id is None and snapshot.gpu is not None:
+                continue
+            if gpu_device_id is not None and (
+                snapshot.gpu is None or snapshot.gpu.device_id != gpu_device_id
+            ):
+                continue
             try:
                 timestamp = datetime.fromisoformat(snapshot.timestamp).timestamp()
             except (TypeError, ValueError, OverflowError):
