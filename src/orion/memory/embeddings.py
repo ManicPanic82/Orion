@@ -119,6 +119,10 @@ class OpenAICompatibleEmbeddingProvider:
         self.endpoint = endpoint.rstrip("/")
         self.model = model
         self.dimension = dimension
+        self.name = (
+            "openai-compatible-local:"
+            + hashlib.sha256(f"{model}:{dimension}".encode("utf-8")).hexdigest()[:16]
+        )
         self.timeout_s = float(timeout_s)
         self._transport = transport or self._request
 
@@ -147,6 +151,8 @@ class OpenAICompatibleEmbeddingProvider:
             {"model": self.model, "input": value},
             self.timeout_s,
         )
+        if not isinstance(response, Mapping):
+            raise ValueError("embedding response must be an object")
         raw: object = response.get("embedding")
         if raw is None:
             data = response.get("data")
