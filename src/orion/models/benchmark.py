@@ -1,4 +1,4 @@
-"""Validated, reproducible model benchmark records.
+""""Validated, reproducible model benchmark records.
 
 Benchmark measurements are evidence, not guesses. Routing metadata is emitted
 only from a fresh, identity-matched record with real device measurements.
@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 SCHEMA_VERSION = 1
 DEFAULT_MAX_AGE = timedelta(days=30)
@@ -29,7 +30,10 @@ def _positive_number(value: Any, name: str) -> float:
 
 
 def _utc_datetime(value: str | datetime) -> datetime:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        parsed = value
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("measured_at must include a timezone")
     return parsed.astimezone(UTC)
@@ -73,8 +77,10 @@ class ModelBenchmark:
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError(f"unsupported benchmark schema_version: {self.schema_version}")
-        for name in ("benchmark_id", "model_id", "model_revision", "backend",
-                     "backend_version", "quantisation", "quality_dataset"):
+        for name in (
+            "benchmark_id", "model_id", "model_revision", "backend",
+            "backend_version", "quantisation", "quality_dataset",
+        ):
             if not str(getattr(self, name)).strip():
                 raise ValueError(f"{name} must not be empty")
         _utc_datetime(self.measured_at)
@@ -88,8 +94,10 @@ class ModelBenchmark:
             raise ValueError("sample_count must be positive")
         if isinstance(self.peak_ram_mb, bool) or self.peak_ram_mb <= 0:
             raise ValueError("peak_ram_mb must be positive")
-        for name in ("load_time_ms", "first_token_latency_ms",
-                     "prompt_tokens_per_second", "generation_tokens_per_second"):
+        for name in (
+            "load_time_ms", "first_token_latency_ms",
+            "prompt_tokens_per_second", "generation_tokens_per_second",
+        ):
             _positive_number(getattr(self, name), name)
         if isinstance(self.quality_score, bool) or not math.isfinite(self.quality_score):
             raise ValueError("quality_score must be finite")
@@ -131,12 +139,12 @@ class ModelBenchmark:
     def save(self, path: str | Path) -> None:
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
+        destination.write_text(json.dumps(self.to_dict(), indent=2) + "\\n", encoding="utf-8")
 
     def is_fresh(
         self, *, now: datetime | None = None, max_age: timedelta = DEFAULT_MAX_AGE
     ) -> bool:
-        current = (now or datetime.now(UTC)).astimezone(UTC)
+        current = _utc_datetime(now or datetime.now(UTC))
         measured = _utc_datetime(self.measured_at)
         age = current - measured
         return timedelta(0) <= age <= max_age
@@ -145,6 +153,8 @@ class ModelBenchmark:
         self, *, now: datetime | None = None, max_age: timedelta = DEFAULT_MAX_AGE
     ) -> dict[str, Any]:
         """Return router-compatible facts only while this evidence is fresh."""
+        if max_age <= timedelta(0) or max_age > DEFAULT_MAX_AGE:
+            raise ValueError("max_age must be positive and no greater than 30 days")
         if not self.is_fresh(now=now, max_age=max_age):
             raise ValueError("benchmark is stale or measured_at is in the future")
         result: dict[str, Any] = {
@@ -160,7 +170,6 @@ class ModelBenchmark:
             "measured_peak_vram_mb": self.peak_vram_mb,
         }
         if self.device in {"gpu", "hybrid"}:
-            # Small measured headroom margin; never combine different GPU pools.
             result["gpu_uuid"] = self.gpu_uuid
             result["estimated_vram_mb"] = math.ceil(self.peak_vram_mb * 1.15)
         return result
