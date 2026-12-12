@@ -51,6 +51,7 @@ def build_conversation_manager(
     memory_manager: MemoryManager | None = None,
     capability_executor: object | None = None,
     task_agent: object | None = None,
+    routing_provider: Any = None,
 ) -> Any:
     """Compose a ConversationManager over a SQLite store and the core model manager."""
     from orion.conversations.manager import ConversationManager
@@ -62,6 +63,7 @@ def build_conversation_manager(
         memory_manager=memory_manager,
         capability_executor=capability_executor,
         task_agent=task_agent,
+        routing_provider=routing_provider,
     )
 
 
@@ -71,7 +73,7 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
     GPU budgets use only per-device samples no older than 30 seconds. Profiles
     opt in with metadata.routing; unknown capabilities and device data are not guessed.
     """
-    def provide(input_tokens: int, output_tokens: int):
+    def provide(input_tokens: int, output_tokens: int, task: str = 'general'):
         now = datetime.now().astimezone()
         budgets: dict[str, int] = {}
         for snapshot in hardware_manager.get_telemetry():
@@ -132,7 +134,7 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
             return None
         return (
             RoutingRequest(
-                task='general',
+                task=task,
                 input_tokens=max(0, input_tokens),
                 output_tokens=max(0, output_tokens),
                 available_vram_by_device=budgets,

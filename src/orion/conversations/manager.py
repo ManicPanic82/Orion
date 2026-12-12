@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from orion.conversations.models import Conversation, ConversationMessage
 from orion.conversations.store import ConversationStore
+from orion.conversations.task_classifier import classify_task
 from orion.conversations.task_proposal import (
     TASK_CONFIRM_SUFFIX,
     TaskProposal,
@@ -166,7 +167,7 @@ class ConversationManager:
                     + 512,
                 )
                 output_tokens = self.model_manager.active_profile.generation_limit
-                routing = self.routing_provider(estimated_input_tokens, output_tokens)
+                routing = self.routing_provider(\n                    estimated_input_tokens, output_tokens, classify_task(user_text)\n                )
                 if routing is not None:
                     routing_request, routing_candidates = routing
                     # A rejected route prevents a model switch. The already loaded,
