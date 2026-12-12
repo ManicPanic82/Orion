@@ -1,4 +1,4 @@
-""""Validated, reproducible model benchmark records.
+"""Validated, reproducible model benchmark records.
 
 Benchmark measurements are evidence, not guesses. Routing metadata is emitted
 only from a fresh, identity-matched record with real device measurements.
@@ -188,6 +188,10 @@ def apply_benchmark_to_profile(
         raise ValueError("benchmark model_id does not match profile base model identity")
     if benchmark.model_revision != profile.base_model.revision:
         raise ValueError("benchmark model_revision does not match profile base model revision")
+    profile_metadata = getattr(profile, "metadata", {}) or {}
+    profile_hash = str(profile_metadata.get("model_sha256", "")).lower()
+    if profile_hash != benchmark.model_sha256.lower():
+        raise ValueError("benchmark model_sha256 does not match profile artifact hash")
     if benchmark.backend != profile.base_model.backend:
         raise ValueError("benchmark backend does not match profile backend")
     if benchmark.quantisation.casefold() != str(profile.quantisation).casefold():
@@ -206,5 +210,5 @@ def apply_benchmark_to_profile(
             "supported_tasks": list(supported_tasks),
         })
     routing = evidence.routing_metadata(now=now, max_age=max_age)
-    profile.metadata = {**dict(profile.metadata), "routing": routing}
+    profile.metadata = {**dict(profile_metadata), "routing": routing}
     return routing
