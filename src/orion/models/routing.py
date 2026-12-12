@@ -6,7 +6,7 @@ the selected profile. This keeps routing testable and avoids implicit GPU work.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from math import isfinite
 
@@ -62,8 +62,14 @@ class RoutingRequest:
             raise ValueError("available_vram_mb cannot be negative")
         if self.available_vram_by_device is not None:
             for device_id, memory_mb in self.available_vram_by_device.items():
-                if not str(device_id).strip() or isinstance(memory_mb, bool) or memory_mb < 0:
-                    raise ValueError("per-device VRAM budgets require non-empty IDs and non-negative MiB")
+                if (
+                    not str(device_id).strip()
+                    or isinstance(memory_mb, bool)
+                    or memory_mb < 0
+                ):
+                    raise ValueError(
+                        "per-device VRAM budgets require non-empty IDs and non-negative MiB"
+                    )
         if self.reserved_vram_mb < 0:
             raise ValueError("reserved_vram_mb cannot be negative")
         if self.latency_budget_ms is not None and (
@@ -140,7 +146,9 @@ class ModelRouter:
                     and candidate.estimated_vram_mb
                     > max(0, budget - request.reserved_vram_mb)
                 ):
-                    reasons.append("estimated VRAM exceeds this GPU's available budget after reserve")
+                    reasons.append(
+                        "estimated VRAM exceeds this GPU's available budget after reserve"
+                    )
             if (
                 request.latency_budget_ms is not None
                 and candidate.estimated_latency_ms > request.latency_budget_ms
