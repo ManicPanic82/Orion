@@ -116,6 +116,12 @@ class ModelRouter:
             if (
                 candidate.device in {"gpu", "hybrid"}
                 and request.available_vram_mb is not None
+                and candidate.estimated_vram_mb <= 0
+            ):
+                reasons.append("no VRAM estimate is available for this GPU profile")
+            elif (
+                candidate.device in {"gpu", "hybrid"}
+                and request.available_vram_mb is not None
                 and candidate.estimated_vram_mb
                 > max(0, request.available_vram_mb - request.reserved_vram_mb)
             ):
@@ -141,7 +147,8 @@ class ModelRouter:
         selected = min(
             eligible,
             key=lambda item: (
-                item.estimated_vram_mb if item.device != "cpu" else 0,
+                0 if item.device != "cpu" else 1,
+                item.estimated_vram_mb,
                 item.estimated_latency_ms,
                 -item.quality_score,
                 item.profile_id,
