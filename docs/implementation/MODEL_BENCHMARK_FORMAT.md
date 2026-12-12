@@ -28,10 +28,12 @@ produce routing metadata.
 ## Routing eligibility
 
 Use apply_benchmark_to_profile(profile, benchmark) only after loading the
-record. It checks model identity/revision, backend, quantisation, context
-coverage and adapter identity/revision. Records older than 30 days are rejected
-by default; callers may set a stricter freshness window. The profile is only
-updated after all checks pass.
+record. It checks model identity/revision, the exact model SHA-256 stored in
+profile metadata, backend, quantisation, context coverage and adapter
+identity/revision. Records older than 30 days are rejected by default; callers
+may set a stricter freshness window. The runtime routing provider independently
+rejects missing, malformed, stale or future-dated benchmark evidence. The
+profile is only updated after all checks pass.
 
 The generated metadata.routing object contains the measured task support,
 first-token latency, held-out quality, generation/prompt throughput, benchmark
@@ -55,6 +57,8 @@ from orion.models.profile import ModelProfile
 profile = ModelProfile.from_json(open("profile.json", encoding="utf-8").read())
 benchmark = ModelBenchmark.load("benchmark-gtx980.json")
 
+# Set this from the actual artifact SHA-256, not the benchmark filename.
+profile.metadata["model_sha256"] = benchmark.model_sha256
 apply_benchmark_to_profile(profile, benchmark)
 with open("profile.json", "w", encoding="utf-8") as output:
     output.write(profile.to_json())
