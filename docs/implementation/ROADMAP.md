@@ -544,3 +544,13 @@ external-infrastructure dependencies for their *live* exit criteria.
 - Voice remains genuinely blocked on an audio-capture library (`sounddevice` /
   `pyaudio` are not installed) and a physical microphone; no large model or
   unnecessary dependency was installed.
+
+
+## Resident intelligence completion follow-up
+
+The additional model-routing, local semantic-embedding and resource-forecasting
+work is tracked separately so the original phase history and acceptance records
+remain intact. See
+[RESIDENT_INTELLIGENCE_COMPLETION.md](RESIDENT_INTELLIGENCE_COMPLETION.md)
+for implemented library primitives, application-wiring gaps and outstanding
+hardware/integration acceptance work.
