@@ -98,9 +98,10 @@ def test_page_loads_a_profile_on_a_worker_without_blocking(qtbot) -> None:
 def test_automatic_routing_toggle_updates_runtime_and_persists(qtbot, tmp_path):
     from types import SimpleNamespace
 
+    from PySide6.QtWidgets import QCheckBox
+
     from orion.config.settings import Settings
     from orion.config.store import SettingsStore
-    from PySide6.QtWidgets import QCheckBox
 
     settings = Settings()
     store = SettingsStore(tmp_path / "settings.json")
