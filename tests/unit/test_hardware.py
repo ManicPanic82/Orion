@@ -147,3 +147,45 @@ def test_inventory_collects_all_gpus_os_and_memory(monkeypatch) -> None:
     assert inventory.gpus[0].memory_mb == 0
     assert inventory.gpus[0].driver_version == "1.2.3"
     assert inventory.gpus[1].vendor is Vendor.INTEL
+
+
+def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
+    mgr = HardwareManager()
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:00+00:00",
+            ram_used_mb=1000,
+            ram_total_mb=16000,
+            vram_used_mb=1000,
+            vram_total_mb=4096,
+        )
+    )
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:10+00:00",
+            ram_used_mb=1100,
+            ram_total_mb=16000,
+            vram_used_mb=1400,
+            vram_total_mb=4096,
+        )
+    )
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:20+00:00",
+            ram_used_mb=1200,
+            ram_total_mb=16000,
+            vram_used_mb=1800,
+            vram_total_mb=4096,
+        )
+    )
+
+    forecast = mgr.forecast_resource_pressure(horizon_seconds=30, reserve_mb=512)
+    assert forecast.status == "warning"
+    assert forecast.ram_predicted_mb == 1500
+    assert forecast.vram_predicted_mb == 3000
+
+
+def test_hardware_manager_does_not_fabricate_forecast_without_samples() -> None:
+    forecast = HardwareManager().forecast_resource_pressure()
+    assert forecast.status == "unknown"
+    assert forecast.samples_used == 0
