@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from orion.models.benchmark import ModelBenchmark, apply_benchmark_to_profile
 from orion.models.profile import ModelProfile
@@ -58,6 +59,7 @@ def make_profile(**overrides: object) -> ModelProfile:
         "quantisation": "Q4_K_M",
         "context_limit": 2048,
         "generation_limit": 512,
+        "metadata": {"model_sha256": "a" * 64},
     }
     values.update(overrides)
     return ModelProfile(**values)  # type: ignore[arg-type]
@@ -128,8 +130,16 @@ def test_profile_only_receives_metadata_from_matching_fresh_benchmark() -> None:
     profile = make_profile()
     routing = apply_benchmark_to_profile(profile, make_benchmark(), now=NOW)
     assert profile.metadata["routing"] == routing
+    assert profile.metadata["model_sha256"] == "a" * 64
     assert routing["gpu_uuid"] == "GPU-980-UUID"
     assert routing["quality_score"] == 0.91
+
+
+def test_profile_artifact_hash_must_match_exact_benchmark() -> None:
+    profile = make_profile(metadata={"model_sha256": "b" * 64})
+    with pytest.raises(ValueError, match="model_sha256"):
+        apply_benchmark_to_profile(profile, make_benchmark(), now=NOW)
+    assert "routing" not in profile.metadata
 
 
 @pytest.mark.parametrize(
