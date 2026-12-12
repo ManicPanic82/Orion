@@ -321,7 +321,9 @@ class MemoryManager:
         stored = self.store.load_embeddings(self.embedder.name)
         try:
             vectors = {
-                record.memory_id: stored.get(record.memory_id) or self.embedder.embed(record.content)
+                record.memory_id: (
+                    stored.get(record.memory_id) or self.embedder.embed(record.content)
+                )
                 for record in records
             }
         except Exception as exc:
