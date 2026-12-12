@@ -57,8 +57,9 @@ from orion.models.profile import ModelProfile
 profile = ModelProfile.from_json(open("profile.json", encoding="utf-8").read())
 benchmark = ModelBenchmark.load("benchmark-gtx980.json")
 
-# Set this from the actual artifact SHA-256, not the benchmark filename.
-profile.metadata["model_sha256"] = benchmark.model_sha256
+# The profile must already contain an independently computed artifact SHA-256.
+if profile.metadata.get("model_sha256") != benchmark.model_sha256:
+    raise ValueError("Profile artifact hash does not match benchmark")
 apply_benchmark_to_profile(profile, benchmark)
 with open("profile.json", "w", encoding="utf-8") as output:
     output.write(profile.to_json())
