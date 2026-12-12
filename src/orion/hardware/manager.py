@@ -76,7 +76,9 @@ _TELEMETRY_SCRIPT = (
     "if ($tool) { $rows = & $tool.Source --query-gpu=name,memory.used,memory.total,uuid "
     "--format=csv,noheader,nounits; foreach ($line in $rows) { "
     "$parts = $line -split ',\\s*'; if ($parts.Count -ge 4) { "
-    "$gpus += [pscustomobject]@{ name=$parts[0]; used=$parts[1]; total=$parts[2]; uuid=$parts[3] } } } };"
+    "$gpus += [pscustomobject]@{ "
+    "name=$parts[0]; used=$parts[1]; "
+    "total=$parts[2]; uuid=$parts[3] } } } };"
     "[pscustomobject]@{ ram_total_mb=$ramTotal; ram_used_mb=$ramUsed; gpus=$gpus } "
     "| ConvertTo-Json -Compress -Depth 4"
 )
@@ -347,7 +349,7 @@ class HardwareManager:
             )
             for timestamp, snapshot in timestamped
         ]
-        return _forecast_resource_pressure(
+        return forecast_resource_pressure(
             samples,
             horizon_seconds=horizon_seconds,
             reserve_mb=reserve_mb,
