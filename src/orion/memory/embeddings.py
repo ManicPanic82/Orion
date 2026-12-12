@@ -9,6 +9,7 @@ changing the store or the retrieval code.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -16,8 +17,8 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 from typing import Protocol
+from urllib.request import Request, urlopen
 
 __all__ = [
     "EmbeddingProvider",
@@ -103,10 +104,8 @@ class OpenAICompatibleEmbeddingProvider:
         parsed = urlsplit(endpoint)
         host = (parsed.hostname or "").lower()
         is_loopback = host == "localhost"
-        try:
+        with contextlib.suppress(ValueError):
             is_loopback = is_loopback or ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            pass
         if parsed.scheme not in {"http", "https"} or not is_loopback:
             raise ValueError("embedding endpoint must use a loopback host")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
