@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from orion.core.composition import build_runtime_routing_provider
 from orion.core.health import HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.service import OrionCore, OrionCoreStatus
 from orion.core.services import build_default_services
-from orion.core.composition import build_runtime_routing_provider
 from orion.models.host import MockModelHost, RuntimeDescription
 from orion.models.profile import ModelProfile
 
@@ -319,7 +319,7 @@ def test_core_defaults_to_offline_memory_embedding_provider(tmp_path) -> None:
 
 
 def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     from orion.hardware.manager import HardwareManager
     from orion.hardware.models import GPUInfo, TelemetrySnapshot, Vendor
@@ -346,7 +346,7 @@ def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
     model_manager.load_profile(profile)
 
     hardware = HardwareManager()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     hardware.record_telemetry(
         TelemetrySnapshot(
             timestamp=now.isoformat(),

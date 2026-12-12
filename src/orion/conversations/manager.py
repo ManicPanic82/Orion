@@ -151,6 +151,24 @@ class ConversationManager:
             if reply is not None:
                 return self._reply_without_model(assistant, reply, on_delta)
             history = self.store.messages(conversation_id, limit=_HISTORY_WINDOW)
+            if self.routing_provider is not None:
+                estimated_input_tokens = max(
+                    1,
+                    sum(
+                        len(item.content)
+                        for item in history
+                        if item.status in {"complete", "cancelled"}
+                    )
+                    // 4
+                    + 512,
+                )
+                output_tokens = self.model_manager.active_profile.generation_limit
+                routing = self.routing_provider(estimated_input_tokens, output_tokens)
+                if routing is not None:
+                    routing_request, routing_candidates = routing
+                    # A rejected route prevents a model switch. The already loaded,
+                    # healthy model remains available for this turn.
+                    self.model_manager.route_and_load(routing_request, routing_candidates)
             context_limit = self.model_manager.active_profile.context_limit
             messages = self._context(history, context_limit)
             memory_context = self._recall_memory(user_text, context_limit)
