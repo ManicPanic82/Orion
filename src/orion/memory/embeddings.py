@@ -10,6 +10,7 @@ changing the store or the retrieval code.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -127,13 +128,13 @@ class OpenAICompatibleEmbeddingProvider:
     ) -> Mapping[str, object]:
         request = Request(
             url,
-            data=__import__("json").dumps(payload).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
             with urlopen(request, timeout=timeout_s) as response:
-                result = __import__("json").loads(response.read(8 * 1024 * 1024))
+                result = json.loads(response.read(8 * 1024 * 1024))
         except (OSError, URLError, ValueError) as exc:
             raise RuntimeError(f"local embedding request failed: {exc}") from exc
         if not isinstance(result, Mapping):
