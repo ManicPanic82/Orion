@@ -121,7 +121,7 @@ class OpenAICompatibleEmbeddingProvider:
         self.dimension = dimension
         self.name = (
             "openai-compatible-local:"
-            + hashlib.sha256(f"{model}:{dimension}".encode("utf-8")).hexdigest()[:16]
+            + hashlib.sha256(f"{model}:{dimension}".encode()).hexdigest()[:16]
         )
         self.timeout_s = float(timeout_s)
         self._transport = transport or self._request
