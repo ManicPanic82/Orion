@@ -93,3 +93,34 @@ def test_page_loads_a_profile_on_a_worker_without_blocking(qtbot) -> None:
     assert page._worker is not None
     gate.set()
     qtbot.waitUntil(lambda: page._worker is None)
+
+
+def test_automatic_routing_toggle_updates_runtime_and_persists(qtbot, tmp_path):
+    from types import SimpleNamespace
+
+    from orion.config.settings import Settings
+    from orion.config.store import SettingsStore
+    from PySide6.QtWidgets import QCheckBox
+
+    settings = Settings()
+    store = SettingsStore(tmp_path / "settings.json")
+    conversation = SimpleNamespace(routing_enabled=False)
+    page = ModelManagerPage(
+        ModelManager(),
+        conversation_manager=conversation,
+        settings=settings,
+        settings_store=store,
+    )
+    qtbot.addWidget(page)
+    toggle = page.findChild(QCheckBox, "AutoModelRouting")
+    assert toggle is not None and not toggle.isChecked()
+
+    qtbot.mouseClick(toggle, Qt.MouseButton.LeftButton)
+
+    assert conversation.routing_enabled is True
+    assert settings.ui.auto_model_routing is True
+    assert SettingsStore(tmp_path / "settings.json").load().settings.ui.auto_model_routing is True
+
+    qtbot.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    assert conversation.routing_enabled is False
+    assert settings.ui.auto_model_routing is False
