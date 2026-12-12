@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from orion.hardware.forecast import ResourceForecast
-from orion.hardware.models import GPUInfo, HardwareInventory, TelemetrySnapshot
 from orion.hardware.capability import (
     BackendObservation,
     CapabilityReport,
     ObservedGpu,
     ValidationStatus,
 )
+from orion.hardware.forecast import ResourceForecast
 from orion.hardware.manager import HardwareManager
+from orion.hardware.models import GPUInfo, HardwareInventory, TelemetrySnapshot
 from orion.ui.viewmodels.system_monitor_vm import SystemMonitorViewModel
 
 
