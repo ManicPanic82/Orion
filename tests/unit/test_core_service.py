@@ -379,7 +379,8 @@ def test_runtime_routing_provider_ignores_profiles_without_explicit_metadata() -
     from orion.models.profile import ModelProfile
 
     model_manager = ModelManager(host=MockModelHost())
-    model_manager.register(ModelProfile(profile_id="unconfigured", base_model="mock"))
+    profile = ModelProfile(profile_id="unconfigured", base_model="mock")
+    model_manager.register(profile)
     model_manager.load_profile(profile)
 
     assert build_runtime_routing_provider(model_manager, HardwareManager())(100, 100) is None
