@@ -234,3 +234,33 @@ def test_generate_for_task_fails_closed_when_no_candidate_is_eligible() -> None:
     else:
         raise AssertionError("routing must fail closed")
     assert manager.active_profile is None
+
+
+
+def test_route_and_load_does_not_reload_the_already_active_profile() -> None:
+    class CountingHost(MockModelHost):
+        def __init__(self) -> None:
+            super().__init__()
+            self.load_count = 0
+
+        def load(self, profile) -> None:
+            self.load_count += 1
+            super().load(profile)
+
+    from orion.models import ModelCandidate, RoutingRequest
+
+    host = CountingHost()
+    manager = ModelManager(host=host)
+    profile = ModelProfile(profile_id="already-active", base_model="mock-base")
+    manager.register(profile)
+    manager.load_profile(profile)
+    assert host.load_count == 1
+
+    decision = manager.route_and_load(
+        RoutingRequest("general", 100, 100),
+        [ModelCandidate("already-active", frozenset({"general"}), 4096)],
+    )
+
+    assert decision.selected_profile_id == "already-active"
+    assert manager.active_profile_id == "already-active"
+    assert host.load_count == 1

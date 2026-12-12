@@ -377,7 +377,8 @@ class ModelManager:
         if not decision.is_routable or decision.candidate is None:
             return decision
         profile = self.get_profile(decision.candidate.profile_id)
-        self.load_profile(profile)
+        if not self.is_ready or self.active_profile_id != profile.profile_id_or_name:
+            self.load_profile(profile)
         return decision
 
     def generate_for_task(
