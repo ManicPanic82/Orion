@@ -10,16 +10,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QPushButton,
     QCheckBox,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from orion.models.llama_server import LlamaServerRuntime
-from orion.models.manager import ModelManager
 from orion.config.settings import Settings
 from orion.config.store import SettingsStore
+from orion.models.llama_server import LlamaServerRuntime
+from orion.models.manager import ModelManager
 from orion.state.models import StatusKind
 from orion.ui.viewmodels.model_manager_vm import ModelManagerViewModel
 from orion.ui.widgets.card import Card
