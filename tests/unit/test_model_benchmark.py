@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import pytest
+from datetime import UTC, datetime, timedelta
 
 from orion.models.benchmark import ModelBenchmark, apply_benchmark_to_profile
 from orion.models.profile import ModelProfile
