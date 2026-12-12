@@ -85,6 +85,9 @@ def test_page_loads_a_profile_on_a_worker_without_blocking(qtbot) -> None:
     manager.load_profile = blocking_load  # type: ignore[method-assign]
     page = ModelManagerPage(manager)
     qtbot.addWidget(page)
+    profile_item = page.findChild(QListWidget).item(0)
+    assert profile_item is not None
+    assert "Routing: not configured" in profile_item.text()
     page.findChild(QListWidget).setCurrentRow(0)
 
     qtbot.mouseClick(page._load_button, Qt.MouseButton.LeftButton)

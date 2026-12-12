@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import platform
 import sys
+import threading
 from collections import deque
 from datetime import datetime
 from math import isfinite
@@ -91,7 +92,9 @@ class HardwareManager:
     def __init__(self) -> None:
         self._inventory: HardwareInventory | None = None
         self._telemetry: deque[TelemetrySnapshot] = deque(maxlen=_MAX_TELEMETRY)
+        self._telemetry_lock = threading.RLock()
         self._benchmarks: list[BenchmarkResult] = []
+        self._telemetry_refresh_lock = threading.Lock()
 
     def _run_query(self, script: str, timeout: float = 15.0) -> str:
         """Run a PowerShell query and return its trimmed stdout, or "" on failure."""
@@ -228,11 +231,41 @@ class HardwareManager:
         return self._inventory
 
     def record_telemetry(self, snap: TelemetrySnapshot) -> TelemetrySnapshot:
-        self._telemetry.append(snap)
+        with self._telemetry_lock:
+            self._telemetry.append(snap)
         return snap
 
     def get_telemetry(self) -> list[TelemetrySnapshot]:
-        return list(self._telemetry)
+        with self._telemetry_lock:
+            return list(self._telemetry)
+
+    def request_telemetry_refresh(self) -> bool:
+        """Schedule one non-blocking telemetry refresh if none is already running.
+
+        Conversation routing must never wait for a PowerShell/NVIDIA query.
+        Until the worker records a fresh sample, routing safely retains the
+        active model rather than guessing a device budget.
+        """
+        if not self._telemetry_refresh_lock.acquire(blocking=False):
+            return False
+
+        def refresh() -> None:
+            try:
+                self.collect_telemetry()
+            finally:
+                self._telemetry_refresh_lock.release()
+
+        worker = threading.Thread(
+            target=refresh,
+            name="orion-gpu-telemetry-refresh",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError:
+            self._telemetry_refresh_lock.release()
+            return False
+        return True
 
     def collect_telemetry(self) -> list[TelemetrySnapshot]:
         """Collect actual RAM and per-NVIDIA-GPU memory usage on Windows.
@@ -319,7 +352,7 @@ class HardwareManager:
         or estimated hardware readings are inserted.
         """
         timestamped: list[tuple[float, TelemetrySnapshot]] = []
-        for snapshot in self._telemetry:
+        for snapshot in self.get_telemetry():
             if gpu_device_id is None and snapshot.gpu is not None:
                 continue
             if gpu_device_id is not None and (

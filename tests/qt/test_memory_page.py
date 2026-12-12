@@ -110,6 +110,18 @@ def test_memory_page_reads_a_real_store(qtbot, tmp_path: Path) -> None:
     assert "provenance=README.md" in rows
 
 
+
+def test_memory_page_discloses_active_retrieval_embedder(qtbot, tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    page = MemoryPage(manager)
+    qtbot.addWidget(page)
+
+    status = page.findChild(QLabel, "MemoryEmbeddingStatus")
+    assert status is not None
+    assert "hashed-ngram-v1" in status.text()
+    assert "not a semantic model" in status.text()
+
+
 def test_memory_page_accepts_a_provider_with_services(qtbot, tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     manager.create_memory("provider fact", scope="global")

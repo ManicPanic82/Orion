@@ -138,6 +138,20 @@ class MemoryViewModel:
             return False
         return bool(getattr(self._manager, "capture_enabled", True))
 
+    @property
+    def embedding_status(self) -> dict[str, str | bool]:
+        """Expose the active retrieval embedder without implying it is semantic."""
+        if not self.is_connected:
+            return {"provider": "unavailable", "available": False, "last_error": ""}
+        status = getattr(self._manager, "embedding_status", {})
+        if not isinstance(status, dict):
+            return {"provider": "unknown", "available": False, "last_error": ""}
+        return {
+            "provider": str(status.get("provider", "unknown")),
+            "available": bool(status.get("available", False)),
+            "last_error": str(status.get("last_error", "")),
+        }
+
     # -- reads -------------------------------------------------------------
 
     def snapshot(
