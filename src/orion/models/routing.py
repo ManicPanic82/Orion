@@ -6,9 +6,9 @@ the selected profile. This keeps routing testable and avoids implicit GPU work.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from math import isfinite
-from typing import Iterable
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +105,10 @@ class ModelRouter:
                 reasons.append("profile excluded for this request")
             if not candidate.available or candidate.health_state != "ready":
                 reasons.append("profile is unavailable or unhealthy")
-            if request.task not in candidate.supported_tasks and "general" not in candidate.supported_tasks:
+            if (
+                request.task not in candidate.supported_tasks
+                and "general" not in candidate.supported_tasks
+            ):
                 reasons.append(f"task '{request.task}' is unsupported")
             if candidate.max_context_tokens < required_context:
                 reasons.append(
