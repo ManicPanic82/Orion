@@ -184,7 +184,7 @@ def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
     )
 
     forecast = mgr.forecast_resource_pressure(
-        horizon_seconds=30, reserve_mb=512, gpu_device_id="GPU-test"
+        horizon_seconds=30, reserve_mb=1200, gpu_device_id="GPU-test"
     )
     assert forecast.status == "warning"
     assert forecast.ram_predicted_mb == 1500
