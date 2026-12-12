@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import platform
 import sys
+import threading
 from collections import deque
 from datetime import datetime
 from math import isfinite
@@ -92,6 +93,7 @@ class HardwareManager:
         self._inventory: HardwareInventory | None = None
         self._telemetry: deque[TelemetrySnapshot] = deque(maxlen=_MAX_TELEMETRY)
         self._benchmarks: list[BenchmarkResult] = []
+        self._telemetry_refresh_lock = threading.Lock()
 
     def _run_query(self, script: str, timeout: float = 15.0) -> str:
         """Run a PowerShell query and return its trimmed stdout, or "" on failure."""
@@ -233,6 +235,34 @@ class HardwareManager:
 
     def get_telemetry(self) -> list[TelemetrySnapshot]:
         return list(self._telemetry)
+
+    def request_telemetry_refresh(self) -> bool:
+        """Schedule one non-blocking telemetry refresh if none is already running.
+
+        Conversation routing must never wait for a PowerShell/NVIDIA query.
+        Until the worker records a fresh sample, routing safely retains the
+        active model rather than guessing a device budget.
+        """
+        if not self._telemetry_refresh_lock.acquire(blocking=False):
+            return False
+
+        def refresh() -> None:
+            try:
+                self.collect_telemetry()
+            finally:
+                self._telemetry_refresh_lock.release()
+
+        worker = threading.Thread(
+            target=refresh,
+            name="orion-gpu-telemetry-refresh",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError:
+            self._telemetry_refresh_lock.release()
+            return False
+        return True
 
     def collect_telemetry(self) -> list[TelemetrySnapshot]:
         """Collect actual RAM and per-NVIDIA-GPU memory usage on Windows.
