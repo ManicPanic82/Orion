@@ -1,0 +1,115 @@
+# Resident Intelligence Completion
+
+Status: implementation in progress. This document records the additional
+resource-aware intelligence primitives introduced on
+`feature/orion-resident-intelligence-completion`. It deliberately separates
+implemented library functionality from application wiring and live validation.
+
+## Implemented in this branch
+
+### Deterministic model routing
+
+- `orion.models.routing.ModelRouter` selects among caller-supplied candidates.
+- Requests include task class, prompt/output token budget, available VRAM,
+  reserved VRAM, latency budget, minimum quality and excluded profiles.
+- Candidate eligibility checks health, task support, context capacity, quality,
+  latency and per-device VRAM budget.
+- GPU profiles require an explicit positive VRAM estimate whenever a live VRAM
+  budget is supplied. Unknown is not treated as zero.
+- The router prefers a viable GPU candidate over CPU fallback, then prefers
+  lower estimated VRAM, latency, higher quality and stable profile ID.
+- It never pools VRAM, loads a model, downloads weights or mutates a profile.
+
+The router is a tested policy primitive. It is not yet wired into
+`ModelManager` or the resident agent. Runtime candidate metadata and measured
+per-profile estimates must be supplied by the application before enabling
+automatic routing.
+
+### Local semantic embedding adapter
+
+- `OpenAICompatibleEmbeddingProvider` implements the existing
+  `EmbeddingProvider` protocol.
+- It supports the standard OpenAI-compatible `/embeddings` response shape and
+  a direct embedding response shape.
+- The endpoint must be loopback-only. Memory text is private and must not be
+  sent to an arbitrary remote embedding service by default.
+- Model, dimension and timeout are explicit. Responses are checked for exact
+  dimensions, numeric finite values and non-zero norm, then normalised.
+- The transport is injectable for deterministic tests and alternative local
+  runtimes.
+
+The existing `MemoryManager` already accepts an injected embedder, so this
+provider can be enabled by configuration without changing storage semantics.
+The default remains deterministic hashed n-gram retrieval until an operator
+explicitly configures and validates a local embedding model. Existing vectors
+are namespaced by provider name; changing provider does not reinterpret old
+vectors.
+
+### Resource pressure forecasting
+
+- `orion.hardware.forecast` provides a bounded, pure linear-trend forecast for
+  RAM and VRAM headroom.
+- Forecasts require timestamped observations and return `unknown` when the
+  sample minimum is not met.
+- Warnings and critical states distinguish forecast reserve pressure from a
+  current reserve breach.
+- `HardwareManager.forecast_resource_pressure()` builds forecasts only from
+  recorded telemetry. Invalid timestamps are ignored; no readings are
+  fabricated.
+
+This is an analysis API, not a predictive guarantee. It is not yet surfaced in
+the System Monitor UI or used to automatically start/stop inference. The UI
+must label forecasts as estimates and display sample count and horizon.
+
+## Validation
+
+New unit coverage:
+- `tests/unit/test_model_routing.py`
+- `tests/unit/test_memory_embeddings_provider.py`
+- `tests/unit/test_resource_forecast.py`
+- additional tests in `tests/unit/test_hardware.py`
+
+GitHub Actions runs are the authoritative clean-Windows validation. Do not mark
+this branch green until the latest branch-head run completes successfully.
+No local GPU, microphone, trainer, external delegation endpoint or live game
+validation is implied by these unit tests.
+
+## Remaining application work
+
+1. Add measured model candidate metadata to the model profile/runtime
+   diagnostics contract. Never infer VRAM from model-name strings alone.
+2. Integrate model routing behind a feature flag and retain explicit user
+   selection as an override. Route only after a fresh host health check.
+3. Add provider configuration for the loopback embedding endpoint and model.
+   Keep hashed n-gram as fail-safe fallback only when the user has opted in to
+   fallback; report which embedder is active.
+4. Re-embed eligible memories incrementally when the configured embedding
+   provider changes. Do not block startup or alter memory provenance.
+5. Surface resource forecasts in System Monitor with clear unknown/stale states.
+   Do not let forecasts autonomously kill or unload a user task.
+6. Complete Qwen 3.5 4B prompt/plan evaluation, including multi-turn grounding,
+   malformed tool arguments, cancellation and recovery.
+7. Complete specialist delegation through a configured external transport.
+   Local in-process delegation is not evidence of external-agent connectivity.
+8. Complete the real trainer connector, held-out evaluation, candidate
+   promotion and rollback against the actual trainer installation.
+9. Finish Windows process isolation beyond Job Object lifetime containment.
+   Use a restricted token/AppContainer or another tested low-privilege boundary.
+10. Validate live microphone capture on a real input device and the selected
+    window/game interaction loop on an actual supported application.
+11. Complete end-to-end UI wiring for task status, audit history, model health,
+    memory controls, skill permissions and evolution experiments.
+12. Add controlled self-improvement experiments with immutable baselines,
+    reproducible evaluation, explicit promotion approval and rollback.
+
+## Safety invariants
+
+- The model proposes; deterministic application code validates and authorises.
+- Autonomy never grants a missing capability permission.
+- No arbitrary remote service receives memory or conversation content.
+- Unknown hardware/model measurements are treated as unknown, not as zero.
+- No VRAM pooling is assumed between the GTX 1660 and GTX 980.
+- Training, model promotion, destructive filesystem changes and external
+  delegation remain approval-gated.
+- A feature is operational only after its configured integration and runtime
+  acceptance checks pass.
