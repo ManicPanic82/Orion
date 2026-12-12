@@ -78,8 +78,12 @@ def forecast_resource_pressure(
         raise ValueError("horizon_seconds must be finite and positive")
     if not isfinite(reserve_mb) or reserve_mb < 0:
         raise ValueError("reserve_mb must be finite and non-negative")
-    if isinstance(minimum_samples, bool) or minimum_samples < 2:
-        raise ValueError("minimum_samples must be at least 2")
+    if (
+        isinstance(minimum_samples, bool)
+        or not isinstance(minimum_samples, int)
+        or minimum_samples < 2
+    ):
+        raise ValueError("minimum_samples must be an integer of at least 2")
 
     ordered = sorted(samples, key=lambda item: item.elapsed_seconds)[-100:]
     if len(ordered) < minimum_samples:
