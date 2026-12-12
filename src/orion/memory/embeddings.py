@@ -15,9 +15,9 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from typing import Protocol
 from urllib.request import Request, urlopen
 
 __all__ = [
