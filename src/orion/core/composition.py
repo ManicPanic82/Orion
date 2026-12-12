@@ -101,20 +101,55 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
     """
     def provide(input_tokens: int, output_tokens: int, task: str = "general"):
         now = datetime.now(UTC)
-        budgets: dict[str, int] = {}
-        for snapshot in hardware_manager.get_telemetry():
-            gpu = getattr(snapshot, "gpu", None)
-            if gpu is None or not getattr(gpu, "device_id", ""):
-                continue
-            try:
-                timestamp = datetime.fromisoformat(snapshot.timestamp.replace("Z", "+00:00"))
-                if timestamp.tzinfo is None:
+        profiles = model_manager.list_profiles()
+
+        # Routing is only useful with fresh device budgets. Refresh the
+        # read-only telemetry snapshot on demand when a GPU-routable profile
+        # exists but the cache is empty/stale. Avoid spawning PowerShell for
+        # ordinary turns when no profile has opted into GPU routing.
+        has_gpu_profile = any(
+            isinstance(getattr(profile, "metadata", None), dict)
+            and isinstance(profile.metadata.get("routing"), dict)
+            and str(profile.metadata["routing"].get("device", "")).lower()
+            in {"gpu", "hybrid"}
+            for profile in profiles
+        )
+
+        def fresh_gpu_snapshots():
+            fresh = []
+            for snapshot in hardware_manager.get_telemetry():
+                gpu = getattr(snapshot, "gpu", None)
+                if gpu is None or not getattr(gpu, "device_id", ""):
                     continue
-                age = (now - timestamp.astimezone(UTC)).total_seconds()
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if age < 0 or age > 30:
-                continue
+                try:
+                    timestamp = datetime.fromisoformat(
+                        snapshot.timestamp.replace("Z", "+00:00")
+                    )
+                    if timestamp.tzinfo is None:
+                        continue
+                    age = (now - timestamp.astimezone(UTC)).total_seconds()
+                except (AttributeError, TypeError, ValueError, OverflowError):
+                    continue
+                if 0 <= age <= 30:
+                    fresh.append(snapshot)
+            return fresh
+
+        fresh_snapshots = fresh_gpu_snapshots()
+        if has_gpu_profile and not fresh_snapshots:
+            collector = getattr(hardware_manager, "collect_telemetry", None)
+            if callable(collector):
+                try:
+                    collector()
+                except Exception:
+                    # A failed read is not a reason to invent a budget. The
+                    # candidate will be rejected below when no fresh sample
+                    # can be obtained.
+                    pass
+            fresh_snapshots = fresh_gpu_snapshots()
+
+        budgets: dict[str, int] = {}
+        for snapshot in fresh_snapshots:
+            gpu = snapshot.gpu
             total = float(getattr(snapshot, "vram_total_mb", 0) or 0)
             used = float(getattr(snapshot, "vram_used_mb", 0) or 0)
             if total > 0 and 0 <= used <= total:
@@ -127,7 +162,7 @@ def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager
             healthy = False
 
         candidates: list[ModelCandidate] = []
-        for profile in model_manager.list_profiles():
+        for profile in profiles:
             metadata = getattr(profile, "metadata", {}) or {}
             routing = metadata.get("routing", {}) if isinstance(metadata, dict) else {}
             if not isinstance(routing, dict) or not routing_benchmark_is_fresh(routing, now=now):
