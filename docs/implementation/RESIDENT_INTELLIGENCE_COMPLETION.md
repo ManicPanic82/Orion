@@ -106,6 +106,13 @@ this branch green until the latest branch-head run completes successfully.
 No local GPU, microphone, trainer, external delegation endpoint or live game
 validation is implied by these unit tests.
 
+## Automatic routing control and visibility
+
+- Automatic routing is disabled by default and is an explicit persisted UI preference.
+- The Model Manager exposes an enable/disable control. Enabling it activates the deterministic conversation classifier and resource-aware route provider; disabling it keeps the active model for every turn.
+- The latest routing decision is shown with the selected profile, the router's reason, and per-profile rejection explanations.
+- The setting is restored when the Workstation starts. Remote Core clients do not pretend to control a remote process's local routing preference.
+
 ## Remaining application work
 
 1. Define and document routing metadata for every real model profile, using
