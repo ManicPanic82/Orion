@@ -31,6 +31,7 @@ from orion.conversations.web_access import (
 )
 from orion.models.errors import ModelLoadError
 from orion.models.manager import ModelManager
+from orion.models.routing import ModelCandidate, RoutingRequest
 
 if TYPE_CHECKING:
     from orion.memory.manager import MemoryManager
@@ -54,12 +55,14 @@ class ConversationManager:
         memory_manager: MemoryManager | None = None,
         capability_executor: object | None = None,
         task_agent: object | None = None,
+        routing_provider: Callable[[int, int], tuple[RoutingRequest, list[ModelCandidate]] | None] | None = None,
     ) -> None:
         self.store = store
         self.model_manager = model_manager
         self.memory_manager = memory_manager
         self.capability_executor = capability_executor
         self.task_agent = task_agent
+        self.routing_provider = routing_provider
         self._locks_guard = threading.Lock()
         self._generation_locks: dict[str, threading.Lock] = {}
         self._active_cancellations: dict[str, threading.Event] = {}

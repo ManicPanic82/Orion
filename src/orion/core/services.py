@@ -48,6 +48,7 @@ from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
 from orion.core.composition import (
     build_conversation_manager,
+    build_runtime_routing_provider,
     memory_settings_path,
     register_filesystem_capabilities,
     register_mock_model_profile,
@@ -609,6 +610,7 @@ def build_default_services(
             memory_manager=memory_manager,
             capability_executor=executor,
             task_agent=agent,
+            routing_provider=build_runtime_routing_provider(model_manager, hardware_manager),
         ),
         configured_model_profile=configured_model_profile,
     )

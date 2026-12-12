@@ -6,6 +6,7 @@ from orion.core.health import HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.service import OrionCore, OrionCoreStatus
 from orion.core.services import build_default_services
+from orion.core.composition import build_runtime_routing_provider
 from orion.models.host import MockModelHost, RuntimeDescription
 from orion.models.profile import ModelProfile
 
@@ -314,3 +315,71 @@ def test_core_defaults_to_offline_memory_embedding_provider(tmp_path) -> None:
     services = build_default_services(db_path=tmp_path / "orion.db")
 
     assert isinstance(services.memory_manager.embedder, HashedNgramEmbedder)
+
+
+
+def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from orion.hardware.manager import HardwareManager
+    from orion.hardware.models import GPUInfo, TelemetrySnapshot, Vendor
+    from orion.models.host import MockModelHost
+    from orion.models.manager import ModelManager
+    from orion.models.profile import ModelProfile
+
+    model_manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(
+        profile_id="gpu-profile",
+        base_model="mock",
+        metadata={
+            "routing": {
+                "supported_tasks": ["general"],
+                "device": "gpu",
+                "gpu_uuid": "GPU-test",
+                "estimated_vram_mb": 1800,
+                "estimated_latency_ms": 80,
+                "quality_score": 0.8,
+            }
+        },
+    )
+    model_manager.register(profile)
+    model_manager.load_profile(profile)
+
+    hardware = HardwareManager()
+    now = datetime.now(timezone.utc)
+    hardware.record_telemetry(
+        TelemetrySnapshot(
+            timestamp=now.isoformat(),
+            gpu=GPUInfo(name="Test GPU", vendor=Vendor.NVIDIA, device_id="GPU-test"),
+            vram_used_mb=1000,
+            vram_total_mb=4000,
+        )
+    )
+    hardware.record_telemetry(
+        TelemetrySnapshot(
+            timestamp=(now - timedelta(seconds=90)).isoformat(),
+            gpu=GPUInfo(name="Stale GPU", vendor=Vendor.NVIDIA, device_id="GPU-stale"),
+            vram_used_mb=0,
+            vram_total_mb=24000,
+        )
+    )
+
+    request, candidates = build_runtime_routing_provider(model_manager, hardware)(500, 256)
+
+    assert request.available_vram_by_device == {"GPU-test": 3000}
+    assert len(candidates) == 1
+    assert candidates[0].device_id == "GPU-test"
+    assert candidates[0].estimated_vram_mb == 1800
+
+
+def test_runtime_routing_provider_ignores_profiles_without_explicit_metadata() -> None:
+    from orion.hardware.manager import HardwareManager
+    from orion.models.host import MockModelHost
+    from orion.models.manager import ModelManager
+    from orion.models.profile import ModelProfile
+
+    model_manager = ModelManager(host=MockModelHost())
+    model_manager.register(ModelProfile(profile_id="unconfigured", base_model="mock"))
+    model_manager.load_profile("unconfigured")
+
+    assert build_runtime_routing_provider(model_manager, HardwareManager())(100, 100) is None

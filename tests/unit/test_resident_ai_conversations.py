@@ -8,6 +8,7 @@ from orion.conversations import ConversationManager, ConversationMessage, Conver
 from orion.models.host import MockModelHost
 from orion.models.manager import ModelManager
 from orion.models.profile import BaseModelRef, ModelProfile
+from orion.models.routing import ModelCandidate, RoutingRequest
 
 
 class StreamingHost(MockModelHost):
@@ -151,3 +152,28 @@ def test_conversation_injects_recalled_rag_memories_and_omits_secrets(tmp_path):
     assert "Relevant recalled user memories" in system_prompt
     assert ".venv on Windows" in system_prompt
     assert "alpha-999" not in system_prompt
+
+
+
+def test_conversation_routes_before_streaming_when_provider_supplies_candidates(tmp_path):
+    manager, host = _manager(tmp_path)
+    manager.routing_provider = lambda input_tokens, output_tokens: (
+        RoutingRequest(task="general", input_tokens=input_tokens, output_tokens=output_tokens),
+        [
+            ModelCandidate(
+                profile_id="test",
+                supported_tasks=frozenset({"general"}),
+                max_context_tokens=4096,
+                device="cpu",
+                estimated_latency_ms=100,
+                quality_score=0.8,
+            )
+        ],
+    )
+
+    _one_turn(manager, host, "Please explain this system.")
+
+    decision = manager.model_manager.last_routing_decision
+    assert decision is not None
+    assert decision.selected_profile_id == "test"
+    assert decision.is_routable is True

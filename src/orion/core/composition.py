@@ -6,6 +6,7 @@ readable and each helper can be tested or replaced independently.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,11 @@ from orion.config.providers import ProviderConfiguration
 from orion.memory.manager import MemoryManager
 from orion.models.manager import ModelManager
 from orion.models.profile import ModelProfile
+from orion.models.routing import ModelCandidate, RoutingRequest
 
 __all__ = [
     "build_conversation_manager",
+    "build_runtime_routing_provider",
     "memory_settings_path",
     "register_filesystem_capabilities",
     "register_mock_model_profile",
@@ -61,6 +64,83 @@ def build_conversation_manager(
         task_agent=task_agent,
     )
 
+
+def build_runtime_routing_provider(model_manager: ModelManager, hardware_manager: Any):
+    """Build conservative routing inputs from explicit metadata and live telemetry.
+
+    GPU budgets use only per-device samples no older than 30 seconds. Profiles
+    opt in with metadata.routing; unknown capabilities and device data are not guessed.
+    """
+    def provide(input_tokens: int, output_tokens: int):
+        now = datetime.now().astimezone()
+        budgets: dict[str, int] = {}
+        for snapshot in hardware_manager.get_telemetry():
+            gpu = getattr(snapshot, 'gpu', None)
+            if gpu is None or not getattr(gpu, 'device_id', ''):
+                continue
+            try:
+                age = (now - datetime.fromisoformat(snapshot.timestamp)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if age < 0 or age > 30:
+                continue
+            total = float(getattr(snapshot, 'vram_total_mb', 0) or 0)
+            used = float(getattr(snapshot, 'vram_used_mb', 0) or 0)
+            if total > 0 and 0 <= used <= total:
+                budgets[gpu.device_id] = max(0, int(total - used))
+
+        try:
+            health = model_manager.host.health_check()
+            healthy = getattr(getattr(health, 'status', None), 'value', '') == 'ok'
+        except Exception:
+            healthy = False
+
+        candidates: list[ModelCandidate] = []
+        for profile in model_manager.list_profiles():
+            metadata = getattr(profile, 'metadata', {}) or {}
+            routing = metadata.get('routing', {}) if isinstance(metadata, dict) else {}
+            if not isinstance(routing, dict):
+                continue
+            tasks = routing.get('supported_tasks')
+            device = str(routing.get('device', '')).lower()
+            if not isinstance(tasks, (list, tuple, set)) or not tasks:
+                continue
+            if device not in {'cpu', 'gpu', 'hybrid'}:
+                continue
+            try:
+                estimated_vram = int(routing.get('estimated_vram_mb', 0))
+                latency = float(routing['estimated_latency_ms'])
+                quality = float(routing['quality_score'])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            gpu_uuid = str(routing.get('gpu_uuid', '') or '')
+            if device in {'gpu', 'hybrid'} and (not gpu_uuid or estimated_vram <= 0):
+                continue
+            candidates.append(ModelCandidate(
+                profile_id=profile.profile_id_or_name,
+                supported_tasks=frozenset(str(task) for task in tasks if str(task)),
+                max_context_tokens=profile.context_limit,
+                estimated_vram_mb=estimated_vram,
+                estimated_latency_ms=latency,
+                quality_score=quality,
+                device=device,
+                available=healthy,
+                health_state='ready' if healthy else 'unhealthy',
+                device_id=gpu_uuid,
+            ))
+        if not candidates:
+            return None
+        return (
+            RoutingRequest(
+                task='general',
+                input_tokens=max(0, input_tokens),
+                output_tokens=max(0, output_tokens),
+                available_vram_by_device=budgets,
+                reserved_vram_mb=512,
+            ),
+            candidates,
+        )
+    return provide
 
 def register_mock_model_profile(model_manager: ModelManager) -> ModelProfile:
     """Register and load the mock model profile (Phase 3 placeholder)."""
