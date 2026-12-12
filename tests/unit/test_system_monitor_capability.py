@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from orion.hardware.forecast import ResourceForecast
+from orion.hardware.models import GPUInfo, HardwareInventory, TelemetrySnapshot
 from orion.hardware.capability import (
     BackendObservation,
     CapabilityReport,
@@ -42,9 +44,6 @@ def test_system_monitor_vm_uses_injected_hardware_manager() -> None:
 
 
 def test_system_monitor_refresh_collects_only_real_telemetry() -> None:
-    from orion.hardware.models import GPUInfo, HardwareInventory, TelemetrySnapshot
-    from orion.hardware.forecast import ResourceForecast
-
     class FakeHardware:
         def __init__(self) -> None:
             self.collected = 0
