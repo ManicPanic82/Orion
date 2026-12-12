@@ -357,6 +357,9 @@ class MainWindow(QMainWindow):
                         services.model_manager,
                         self._stack,
                         llama_server=getattr(services, "llama_server", None),
+                        conversation_manager=services.conversation_manager,
+                        settings=self._settings,
+                        settings_store=self._store,
                     )
                     if services is not None
                     else _unavailable_or(nav_destination.id)

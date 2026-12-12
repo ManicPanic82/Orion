@@ -67,6 +67,7 @@ class ConversationManager:
         self.capability_executor = capability_executor
         self.task_agent = task_agent
         self.routing_provider = routing_provider
+        self.routing_enabled = False
         self._locks_guard = threading.Lock()
         self._generation_locks: dict[str, threading.Lock] = {}
         self._active_cancellations: dict[str, threading.Event] = {}
@@ -155,7 +156,7 @@ class ConversationManager:
             if reply is not None:
                 return self._reply_without_model(assistant, reply, on_delta)
             history = self.store.messages(conversation_id, limit=_HISTORY_WINDOW)
-            if self.routing_provider is not None:
+            if self.routing_enabled and self.routing_provider is not None:
                 estimated_input_tokens = max(
                     1,
                     sum(

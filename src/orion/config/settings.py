@@ -142,6 +142,7 @@ class CoreSettings:
 @dataclass(slots=True)
 class UiSettings:
     tray_notice_shown: bool = False
+    auto_model_routing: bool = False
 
 
 @dataclass(slots=True)
@@ -205,7 +206,10 @@ class Settings:
                 "enabled": bool(self.startup.enabled),
                 "prompted": bool(self.startup.prompted),
             },
-            "ui": {"tray_notice_shown": bool(self.ui.tray_notice_shown)},
+            "ui": {
+                "tray_notice_shown": bool(self.ui.tray_notice_shown),
+                "auto_model_routing": bool(self.ui.auto_model_routing),
+            },
             "voice": {
                 "tts_voice": str(self.voice.tts_voice),
                 "push_to_talk_hotkey": str(self.voice.push_to_talk_hotkey),
@@ -302,17 +306,9 @@ class Settings:
             )
         )
 
-        ui = UiSettings(
-            tray_notice_shown=_bool(ui_raw, "ui", "tray_notice_shown", False, problems),
-        )
-
         startup = StartupSettings(
             enabled=_bool(startup_raw, "startup", "enabled", False, problems),
             prompted=_bool(startup_raw, "startup", "prompted", False, problems),
-        )
-
-        ui = UiSettings(
-            tray_notice_shown=_bool(ui_raw, "ui", "tray_notice_shown", False, problems),
         )
 
         startup = StartupSettings(
