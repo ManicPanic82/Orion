@@ -27,7 +27,7 @@ def test_default_document_has_expected_shape() -> None:
     assert payload["window"]["close_action"] == CloseAction.MINIMISE_TO_TRAY.value
     assert payload["console"]["min_severity"] == Severity.INFO.value
     assert payload["startup"] == {"enabled": False, "prompted": False}
-    assert payload["ui"] == {"tray_notice_shown": False}
+    assert payload["ui"] == {"tray_notice_shown": False, "auto_model_routing": False}
     assert payload["voice"] == {
         "tts_voice": "af_sarah",
         "push_to_talk_hotkey": "",
@@ -154,3 +154,16 @@ def test_validate_reports_constructed_inconsistencies() -> None:
 
     problems = settings.validate()
     assert len(problems) == 2
+
+
+def test_auto_model_routing_preference_round_trips():
+    settings = Settings()
+    settings.ui.auto_model_routing = True
+    restored, problems = Settings.from_dict(settings.to_dict())
+    assert problems == []
+    assert restored.ui.auto_model_routing is True
+
+
+def test_auto_model_routing_defaults_off_for_older_settings():
+    restored, problems = Settings.from_dict({"schema_version": SCHEMA_VERSION, "ui": {}})
+    assert restored.ui.auto_model_routing is False

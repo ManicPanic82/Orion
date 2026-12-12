@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -15,6 +16,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from orion.config.settings import Settings
+from orion.config.store import SettingsStore
 from orion.models.llama_server import LlamaServerRuntime
 from orion.models.manager import ModelManager
 from orion.state.models import StatusKind
@@ -54,11 +57,22 @@ class ModelManagerPage(QWidget):
         model_manager: ModelManager | None,
         parent: QWidget | None = None,
         llama_server: LlamaServerRuntime | None = None,
+        *,
+        conversation_manager: object | None = None,
+        settings: Settings | None = None,
+        settings_store: SettingsStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("ModelManagerPage")
         self._vm = ModelManagerViewModel(model_manager or ModelManager())
         self._llama_server = llama_server
+        self._conversation_manager = conversation_manager
+        self._settings = settings
+        self._settings_store = settings_store
+        self._routing_checkbox: QCheckBox | None = None
+        self._routing_status: QLabel | None = None
+        if self._conversation_manager is not None and self._settings is not None:
+            self._conversation_manager.routing_enabled = self._settings.ui.auto_model_routing
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
         # At most one blocking operation (load, unload, server start/stop) at a
@@ -88,6 +102,25 @@ class ModelManagerPage(QWidget):
         status_row.addWidget(self._active_profile_label, 1)
         status_card.add_layout(status_row)
         outer.addWidget(status_card)
+
+        if self._conversation_manager is not None and self._settings is not None:
+            routing_card = Card(
+                "Automatic model routing",
+                "Choose a model using task type and live per-device resource measurements. "
+                "Only profiles with explicit routing metadata are considered.",
+                self,
+            )
+            self._routing_checkbox = QCheckBox("Enable automatic model routing", routing_card)
+            self._routing_checkbox.setObjectName("AutoModelRouting")
+            self._routing_checkbox.setChecked(self._settings.ui.auto_model_routing)
+            self._routing_checkbox.toggled.connect(self._set_auto_routing)
+            routing_card.add_widget(self._routing_checkbox)
+            self._routing_status = QLabel("", routing_card)
+            self._routing_status.setObjectName("RoutingDecision")
+            self._routing_status.setWordWrap(True)
+            self._routing_status.setProperty("role", "muted")
+            routing_card.add_widget(self._routing_status)
+            outer.addWidget(routing_card)
 
         if llama_server is not None:
             server_card = Card(
@@ -151,6 +184,7 @@ class ModelManagerPage(QWidget):
             else "No active profile"
         )
         self._last_error_label.setText(status.last_error or "")
+        self._refresh_routing_status()
         self._refresh_server()
         self._list.clear()
         for profile in self._vm.profiles():
@@ -166,6 +200,44 @@ class ModelManagerPage(QWidget):
             )
             item.setData(Qt.ItemDataRole.UserRole, profile.profile_id or profile.name)
             self._list.addItem(item)
+
+    def _set_auto_routing(self, enabled: bool) -> None:
+        if self._settings is None or self._conversation_manager is None:
+            return
+        previous = self._settings.ui.auto_model_routing
+        self._settings.ui.auto_model_routing = bool(enabled)
+        try:
+            if self._settings_store is not None:
+                self._settings_store.save(self._settings)
+            self._conversation_manager.routing_enabled = bool(enabled)
+        except Exception as error:
+            self._settings.ui.auto_model_routing = previous
+            self._conversation_manager.routing_enabled = previous
+            if self._routing_checkbox is not None:
+                self._routing_checkbox.blockSignals(True)
+                self._routing_checkbox.setChecked(previous)
+                self._routing_checkbox.blockSignals(False)
+            self._last_error_label.setText(f"Could not save routing preference: {error}")
+        self._refresh_routing_status()
+
+    def _refresh_routing_status(self) -> None:
+        if self._routing_status is None:
+            return
+        enabled = bool(getattr(self._conversation_manager, "routing_enabled", False))
+        manager = self._vm._manager
+        decision = getattr(manager, "last_routing_decision", None)
+        if not enabled:
+            self._routing_status.setText("Automatic routing is off. The active model is retained.")
+        elif decision is None:
+            self._routing_status.setText(
+                "Automatic routing is on. No routing decision has been recorded yet."
+            )
+        else:
+            selected = decision.selected_profile_id or "no replacement"
+            lines = [f"Last decision: {selected}. {decision.reason}"]
+            for profile_id, reasons in decision.rejected.items():
+                lines.append(f"{profile_id}: {'; '.join(reasons)}")
+            self._routing_status.setText("\n".join(lines))
 
     def _selected_profile_id(self) -> str | None:
         item = self._list.currentItem()

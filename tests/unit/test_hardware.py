@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from orion.hardware import BenchmarkResult, HardwareManager, TelemetrySnapshot
-from orion.hardware.models import Vendor
+from orion.hardware.models import GPUInfo, Vendor
 
 
 def _fake_raw(cpu="", ram="", gpu="", os_value=None):
@@ -147,3 +147,136 @@ def test_inventory_collects_all_gpus_os_and_memory(monkeypatch) -> None:
     assert inventory.gpus[0].memory_mb == 0
     assert inventory.gpus[0].driver_version == "1.2.3"
     assert inventory.gpus[1].vendor is Vendor.INTEL
+
+
+def test_hardware_manager_forecasts_recorded_ram_and_vram_pressure() -> None:
+    mgr = HardwareManager()
+    gpu = GPUInfo(name="test GPU", device_id="GPU-test")
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:00+00:00",
+            gpu=gpu,
+            ram_used_mb=1000,
+            ram_total_mb=16000,
+            vram_used_mb=1000,
+            vram_total_mb=4096,
+        )
+    )
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:10+00:00",
+            gpu=gpu,
+            ram_used_mb=1100,
+            ram_total_mb=16000,
+            vram_used_mb=1400,
+            vram_total_mb=4096,
+        )
+    )
+    mgr.record_telemetry(
+        TelemetrySnapshot(
+            timestamp="2026-12-12T10:00:20+00:00",
+            gpu=gpu,
+            ram_used_mb=1200,
+            ram_total_mb=16000,
+            vram_used_mb=1800,
+            vram_total_mb=4096,
+        )
+    )
+
+    forecast = mgr.forecast_resource_pressure(
+        horizon_seconds=30, reserve_mb=1200, gpu_device_id="GPU-test"
+    )
+    assert forecast.status == "warning"
+    assert forecast.ram_predicted_mb == 1500
+    assert forecast.vram_predicted_mb == 3000
+
+
+def test_hardware_manager_does_not_fabricate_forecast_without_samples() -> None:
+    forecast = HardwareManager().forecast_resource_pressure()
+    assert forecast.status == "unknown"
+    assert forecast.samples_used == 0
+
+
+def test_collect_telemetry_records_ram_and_each_gpu_separately(monkeypatch) -> None:
+    import json
+
+    payload = {
+        "ram_total_mb": 32768,
+        "ram_used_mb": 12000,
+        "gpus": [
+            {"name": "NVIDIA GeForce GTX 1660", "used": "2500", "total": "6144", "uuid": "GPU-1660"},
+            {"name": "NVIDIA GeForce GTX 980", "used": "1800", "total": "4096", "uuid": "GPU-980"},
+        ],
+    }
+    scripts: list[str] = []
+
+    def query(self: HardwareManager, script: str, timeout: float = 15.0) -> str:
+        scripts.append(script)
+        return json.dumps(payload)
+
+    monkeypatch.setattr(HardwareManager, "_run_query", query)
+    manager = HardwareManager()
+    snapshots = manager.collect_telemetry()
+
+    assert len(scripts) == 1
+    assert "--query-gpu=name,memory.used,memory.total,uuid" in scripts[0]
+    assert len(snapshots) == 3
+    assert snapshots[0].gpu is None
+    assert snapshots[0].ram_used_mb == 12000
+    assert {
+        snapshot.gpu.device_id: (snapshot.vram_used_mb, snapshot.vram_total_mb)
+        for snapshot in snapshots
+        if snapshot.gpu is not None
+    } == {
+        "GPU-1660": (2500, 6144),
+        "GPU-980": (1800, 4096),
+    }
+
+
+def test_collect_telemetry_does_not_record_invalid_or_missing_measurements(monkeypatch) -> None:
+    monkeypatch.setattr(
+        HardwareManager,
+        "_run_query",
+        lambda self, script, timeout=15.0: '{"ram_total_mb":0,"ram_used_mb":0,"gpus":[]}',
+    )
+    manager = HardwareManager()
+    assert manager.collect_telemetry() == []
+    assert manager.get_telemetry() == []
+
+
+def test_forecasts_keep_gpu_memory_pools_separate() -> None:
+    manager = HardwareManager()
+    for index, (used_1660, used_980) in enumerate(((1000, 1000), (1500, 1300), (2000, 1600))):
+        timestamp = f"2026-12-12T10:00:{index * 10:02d}+00:00"
+        manager.record_telemetry(
+            TelemetrySnapshot(timestamp=timestamp, ram_used_mb=10000, ram_total_mb=32768)
+        )
+        manager.record_telemetry(
+            TelemetrySnapshot(
+                timestamp=timestamp,
+                gpu=GPUInfo(
+                    name="GTX 1660", device_id="GPU-1660"
+                ),
+                vram_used_mb=used_1660,
+                vram_total_mb=6144,
+                ram_used_mb=10000,
+                ram_total_mb=32768,
+            )
+        )
+        manager.record_telemetry(
+            TelemetrySnapshot(
+                timestamp=timestamp,
+                gpu=__import__("orion.hardware.models", fromlist=["GPUInfo"]).GPUInfo(
+                    name="GTX 980", device_id="GPU-980"
+                ),
+                vram_used_mb=used_980,
+                vram_total_mb=4096,
+                ram_used_mb=10000,
+                ram_total_mb=32768,
+            )
+        )
+
+    forecast_1660 = manager.forecast_resource_pressure(gpu_device_id="GPU-1660")
+    forecast_980 = manager.forecast_resource_pressure(gpu_device_id="GPU-980")
+    assert forecast_1660.vram_headroom_mb != forecast_980.vram_headroom_mb
+    assert forecast_1660.samples_used == forecast_980.samples_used == 3

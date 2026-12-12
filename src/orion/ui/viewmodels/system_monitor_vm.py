@@ -26,12 +26,25 @@ class SystemMonitorViewModel:
         return self._hardware.capability_report()
 
     def refresh(self) -> HardwareInventory:
-        """Collect the inventory again and record a telemetry snapshot."""
+        """Collect inventory and real usage telemetry without inventing readings."""
         inventory = self._hardware.collect_inventory()
-        self._hardware.record_telemetry(
-            TelemetrySnapshot(
-                vram_total_mb=sum(gpu.memory_mb for gpu in inventory.gpus if gpu.memory_mb),
-                ram_total_mb=float(inventory.ram_mb or 0),
-            )
-        )
+        collect = getattr(self._hardware, "collect_telemetry", None)
+        if callable(collect):
+            collect()
         return inventory
+
+    def forecasts(self):
+        """Return RAM and per-GPU forecasts from recorded telemetry only."""
+        forecast = getattr(self._hardware, "forecast_resource_pressure", None)
+        if not callable(forecast):
+            return ()
+        telemetry = self.telemetry()
+        rows = [("RAM", forecast())]
+        seen: set[str] = set()
+        for snapshot in telemetry:
+            gpu = snapshot.gpu
+            if gpu is None or not gpu.device_id or gpu.device_id in seen:
+                continue
+            seen.add(gpu.device_id)
+            rows.append((gpu.name, forecast(gpu_device_id=gpu.device_id)))
+        return tuple(rows)

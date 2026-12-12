@@ -124,6 +124,14 @@ class MainWindow(QMainWindow):
         self._store = store
         self._settings = settings
         self._provider: StateProvider = provider or CoreStateProvider()
+        try:
+            services = getattr(self._provider, "services", None)
+            conversation_manager = getattr(services, "conversation_manager", None)
+            if conversation_manager is not None:
+                conversation_manager.routing_enabled = settings.ui.auto_model_routing
+        except (AttributeError, RuntimeError):
+            # Remote providers deliberately do not expose in-process services.
+            pass
         self._startup = startup
         self._startup_prompt = startup_prompt
         self._console = ConsoleViewModel()
@@ -357,6 +365,9 @@ class MainWindow(QMainWindow):
                         services.model_manager,
                         self._stack,
                         llama_server=getattr(services, "llama_server", None),
+                        conversation_manager=services.conversation_manager,
+                        settings=self._settings,
+                        settings_store=self._store,
                     )
                     if services is not None
                     else _unavailable_or(nav_destination.id)

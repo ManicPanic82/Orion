@@ -48,6 +48,7 @@ from orion.capabilities.registry import CapabilityRegistry
 from orion.config.providers import ProviderConfiguration, ProviderConfigurationError, ProviderMode
 from orion.core.composition import (
     build_conversation_manager,
+    build_runtime_routing_provider,
     memory_settings_path,
     register_filesystem_capabilities,
     register_mock_model_profile,
@@ -62,6 +63,7 @@ from orion.learning.connector_real import RealTrainerConnector
 from orion.learning.evaluator import HeldOutEvaluator
 from orion.learning.manager import LearningManager
 from orion.learning.store import LearningStore
+from orion.memory.embeddings import EmbeddingProvider
 from orion.memory.manager import MemoryManager
 from orion.memory.store import MemoryStore
 from orion.models.host import ModelHost
@@ -214,6 +216,7 @@ def build_default_services(
     gaming_session: Any = None,
     automation_config: AutomationConfig | None = None,
     provider_config: ProviderConfiguration | None = None,
+    memory_embedder: EmbeddingProvider | None = None,
     unsloth_model: str = "",
     unsloth_executable: str | Path | None = None,
     unsloth_output_root: str | Path | None = None,
@@ -228,6 +231,10 @@ def build_default_services(
     ``provider_config`` is non-secret and never supplies a callable; unsupported
     EXTERNAL selections without matching injection raise
     :class:`ProviderConfigurationError` rather than presenting a mock as real.
+    ``memory_embedder`` optionally injects a local embedding provider. The
+    default remains deterministic hashed n-grams; embeddings are never sent to
+    a remote service by implicit configuration. The injected provider must be
+    loopback-only when it performs network I/O.
     ``unsloth_model`` opts into the locally installed Unsloth CLI as the real
     trainer transport; without it the learning trainer stays honestly
     unavailable.
@@ -575,6 +582,7 @@ def build_default_services(
     memory_manager = MemoryManager(
         MemoryStore(db_path),
         settings_path=memory_settings_path(db_path),
+        embedder=memory_embedder,
     )
 
     return CoreServices(
@@ -602,6 +610,7 @@ def build_default_services(
             memory_manager=memory_manager,
             capability_executor=executor,
             task_agent=agent,
+            routing_provider=build_runtime_routing_provider(model_manager, hardware_manager),
         ),
         configured_model_profile=configured_model_profile,
     )

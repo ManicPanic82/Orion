@@ -9,15 +9,21 @@ changing the store or the retrieval code.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 __all__ = [
     "EmbeddingProvider",
     "HashedNgramEmbedder",
+    "OpenAICompatibleEmbeddingProvider",
     "cosine_similarity",
 ]
 
@@ -71,6 +77,110 @@ class HashedNgramEmbedder:
         if norm == 0.0:
             return tuple(vector)
         return tuple(value / norm for value in vector)
+
+
+class OpenAICompatibleEmbeddingProvider:
+    """Optional local OpenAI-compatible embeddings provider.
+
+    Only loopback endpoints are accepted because memory text can contain
+    private personal context. The transport is injectable for deterministic
+    tests and alternate local runtimes. The default endpoint contract is
+    POST {endpoint}/embeddings with {model, input}.
+    """
+
+    name = "openai-compatible-local"
+
+    def __init__(
+        self,
+        endpoint: str,
+        model: str,
+        dimension: int,
+        *,
+        timeout_s: float = 15.0,
+        transport: Callable[[str, dict[str, object], float], Mapping[str, object]] | None = None,
+    ) -> None:
+        import ipaddress
+
+        parsed = urlsplit(endpoint)
+        host = (parsed.hostname or "").lower()
+        is_loopback = host == "localhost"
+        with contextlib.suppress(ValueError):
+            is_loopback = is_loopback or ipaddress.ip_address(host).is_loopback
+        if parsed.scheme not in {"http", "https"} or not is_loopback:
+            raise ValueError("embedding endpoint must use a loopback host")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("embedding endpoint cannot contain credentials, query, or fragment")
+        if not model.strip():
+            raise ValueError("embedding model must not be empty")
+        if isinstance(dimension, bool) or not isinstance(dimension, int) or dimension < 1:
+            raise ValueError("embedding dimension must be a positive integer")
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be finite and positive")
+        self.endpoint = endpoint.rstrip("/")
+        self.model = model
+        self.dimension = dimension
+        self.name = (
+            "openai-compatible-local:"
+            + hashlib.sha256(f"{model}:{dimension}".encode()).hexdigest()[:16]
+        )
+        self.timeout_s = float(timeout_s)
+        self._transport = transport or self._request
+
+    def _request(
+        self, url: str, payload: dict[str, object], timeout_s: float
+    ) -> Mapping[str, object]:
+        request = Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        class _NoRedirectHandler(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, new_url):
+                return None
+
+        # Memory content must never escape through environment proxies or a
+        # redirect, even though the configured origin is loopback-only.
+        opener = build_opener(ProxyHandler({}), _NoRedirectHandler())
+        try:
+            with opener.open(request, timeout=timeout_s) as response:
+                result = json.loads(response.read(8 * 1024 * 1024))
+        except (OSError, URLError, ValueError) as exc:
+            raise RuntimeError(f"local embedding request failed: {exc}") from exc
+        if not isinstance(result, Mapping):
+            raise ValueError("embedding response must be an object")
+        return result
+
+    def embed(self, text: str) -> tuple[float, ...]:
+        value = str(text or "")[:_MAX_EMBEDDED_CHARS]
+        response = self._transport(
+            f"{self.endpoint}/embeddings",
+            {"model": self.model, "input": value},
+            self.timeout_s,
+        )
+        if not isinstance(response, Mapping):
+            raise ValueError("embedding response must be an object")
+        raw: object = response.get("embedding")
+        if raw is None:
+            data = response.get("data")
+            if isinstance(data, list) and data and isinstance(data[0], Mapping):
+                raw = data[0].get("embedding")
+        if not isinstance(raw, (list, tuple)) or len(raw) != self.dimension:
+            raise ValueError(
+                f"embedding response dimension must be exactly {self.dimension}"
+            )
+        vector: list[float] = []
+        for item in raw:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError("embedding values must be finite numbers")
+            number = float(item)
+            if not math.isfinite(number):
+                raise ValueError("embedding values must be finite numbers")
+            vector.append(number)
+        norm = math.sqrt(sum(item * item for item in vector))
+        if norm == 0.0:
+            raise ValueError("embedding response cannot be a zero vector")
+        return tuple(item / norm for item in vector)
 
 
 def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:

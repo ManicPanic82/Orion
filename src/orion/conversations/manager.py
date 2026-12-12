@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from orion.conversations.models import Conversation, ConversationMessage
 from orion.conversations.store import ConversationStore
+from orion.conversations.task_classifier import classify_task
 from orion.conversations.task_proposal import (
     TASK_CONFIRM_SUFFIX,
     TaskProposal,
@@ -31,11 +32,15 @@ from orion.conversations.web_access import (
 )
 from orion.models.errors import ModelLoadError
 from orion.models.manager import ModelManager
+from orion.models.routing import ModelCandidate, RoutingRequest
 
 if TYPE_CHECKING:
     from orion.memory.manager import MemoryManager
 
 DeltaCallback = Callable[[str], None]
+RoutingProvider = Callable[
+    [int, int, str], tuple[RoutingRequest, list[ModelCandidate]] | None
+]
 
 # The character budget in ``_context`` remains authoritative; this only bounds
 # how many rows are read from SQLite on each turn.
@@ -54,12 +59,15 @@ class ConversationManager:
         memory_manager: MemoryManager | None = None,
         capability_executor: object | None = None,
         task_agent: object | None = None,
+        routing_provider: RoutingProvider | None = None,
     ) -> None:
         self.store = store
         self.model_manager = model_manager
         self.memory_manager = memory_manager
         self.capability_executor = capability_executor
         self.task_agent = task_agent
+        self.routing_provider = routing_provider
+        self.routing_enabled = False
         self._locks_guard = threading.Lock()
         self._generation_locks: dict[str, threading.Lock] = {}
         self._active_cancellations: dict[str, threading.Event] = {}
@@ -148,6 +156,28 @@ class ConversationManager:
             if reply is not None:
                 return self._reply_without_model(assistant, reply, on_delta)
             history = self.store.messages(conversation_id, limit=_HISTORY_WINDOW)
+            if self.routing_enabled and self.routing_provider is not None:
+                estimated_input_tokens = max(
+                    1,
+                    sum(
+                        len(item.content)
+                        for item in history
+                        if item.status in {"complete", "cancelled"}
+                    )
+                    // 4
+                    + 512,
+                )
+                output_tokens = self.model_manager.active_profile.generation_limit
+                routing = self.routing_provider(
+                    estimated_input_tokens,
+                    output_tokens,
+                    classify_task(user_text),
+                )
+                if routing is not None:
+                    routing_request, routing_candidates = routing
+                    # A rejected route prevents a model switch. The already loaded,
+                    # healthy model remains available for this turn.
+                    self.model_manager.route_and_load(routing_request, routing_candidates)
             context_limit = self.model_manager.active_profile.context_limit
             messages = self._context(history, context_limit)
             memory_context = self._recall_memory(user_text, context_limit)

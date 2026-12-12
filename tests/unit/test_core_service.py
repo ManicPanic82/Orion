@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from orion.core.composition import build_runtime_routing_provider
 from orion.core.health import HealthStatus
 from orion.core.lifecycle import CoreLifecycleState
 from orion.core.service import OrionCore, OrionCoreStatus
@@ -287,3 +288,102 @@ def test_snapshot_task_window_is_bounded_but_keeps_active_tasks(tmp_path) -> Non
     assert "task-0009" not in ids
     # Chronological order is preserved for the window that is returned.
     assert ids[1:] == sorted(ids[1:])
+
+
+
+def test_core_accepts_explicit_memory_embedding_provider(tmp_path) -> None:
+    class LocalEmbedder:
+        name = "test-local-embedder"
+        dimension = 3
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            return (1.0, 0.0, 0.0)
+
+    embedder = LocalEmbedder()
+    services = build_default_services(
+        db_path=tmp_path / "orion.db",
+        memory_embedder=embedder,
+    )
+
+    assert services.memory_manager.embedder is embedder
+    assert services.memory_manager.embedding_status["provider"] == "test-local-embedder"
+
+
+def test_core_defaults_to_offline_memory_embedding_provider(tmp_path) -> None:
+    from orion.memory.embeddings import HashedNgramEmbedder
+
+    services = build_default_services(db_path=tmp_path / "orion.db")
+
+    assert isinstance(services.memory_manager.embedder, HashedNgramEmbedder)
+
+
+
+def test_runtime_routing_provider_uses_only_fresh_per_gpu_telemetry() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from orion.hardware.manager import HardwareManager
+    from orion.hardware.models import GPUInfo, TelemetrySnapshot, Vendor
+    from orion.models.host import MockModelHost
+    from orion.models.manager import ModelManager
+    from orion.models.profile import ModelProfile
+
+    model_manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(
+        profile_id="gpu-profile",
+        base_model="mock",
+        metadata={
+            "routing": {
+                "supported_tasks": ["general"],
+                "device": "gpu",
+                "gpu_uuid": "GPU-test",
+                "estimated_vram_mb": 1800,
+                "estimated_latency_ms": 80,
+                "quality_score": 0.8,
+                "benchmark_id": "test-benchmark",
+                "benchmark_measured_at": datetime.now(UTC).isoformat(),
+                "benchmark_max_age_days": 30,
+            }
+        },
+    )
+    model_manager.register(profile)
+    model_manager.load_profile(profile)
+
+    hardware = HardwareManager()
+    now = datetime.now(UTC)
+    hardware.record_telemetry(
+        TelemetrySnapshot(
+            timestamp=now.isoformat(),
+            gpu=GPUInfo(name="Test GPU", vendor=Vendor.NVIDIA, device_id="GPU-test"),
+            vram_used_mb=1000,
+            vram_total_mb=4000,
+        )
+    )
+    hardware.record_telemetry(
+        TelemetrySnapshot(
+            timestamp=(now - timedelta(seconds=90)).isoformat(),
+            gpu=GPUInfo(name="Stale GPU", vendor=Vendor.NVIDIA, device_id="GPU-stale"),
+            vram_used_mb=0,
+            vram_total_mb=24000,
+        )
+    )
+
+    request, candidates = build_runtime_routing_provider(model_manager, hardware)(500, 256)
+
+    assert request.available_vram_by_device == {"GPU-test": 3000}
+    assert len(candidates) == 1
+    assert candidates[0].device_id == "GPU-test"
+    assert candidates[0].estimated_vram_mb == 1800
+
+
+def test_runtime_routing_provider_ignores_profiles_without_explicit_metadata() -> None:
+    from orion.hardware.manager import HardwareManager
+    from orion.models.host import MockModelHost
+    from orion.models.manager import ModelManager
+    from orion.models.profile import ModelProfile
+
+    model_manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(profile_id="unconfigured", base_model="mock")
+    model_manager.register(profile)
+    model_manager.load_profile(profile)
+
+    assert build_runtime_routing_provider(model_manager, HardwareManager())(100, 100) is None

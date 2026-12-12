@@ -96,7 +96,9 @@ class SystemMonitorPage(QWidget):
             self._rows.append((row_label.lower(), value))
         outer.addWidget(card)
 
-        telemetry_card = Card("Telemetry", "Latest recorded telemetry snapshot.", self)
+        telemetry_card = Card(
+            "Telemetry", "Latest measured RAM and per-device GPU memory usage.", self
+        )
         self._telemetry_lines: list[QLabel] = []
         for row_label in (
             "VRAM total (MiB)",
@@ -113,6 +115,21 @@ class SystemMonitorPage(QWidget):
             telemetry_card.add_layout(row)
             self._telemetry_lines.append(value)
         outer.addWidget(telemetry_card)
+
+        forecast_card = Card(
+            "Resource forecast",
+            (
+                "Short-horizon estimates from measured samples. "
+                "Unknown means there is not enough telemetry."
+            ),
+            self,
+        )
+        self._forecast_label = QLabel("Waiting for measured resource samples.", forecast_card)
+        self._forecast_label.setObjectName("ResourceForecastSummary")
+        self._forecast_label.setProperty("role", "muted")
+        self._forecast_label.setWordWrap(True)
+        forecast_card.add_widget(self._forecast_label)
+        outer.addWidget(forecast_card)
 
         capability_card = Card(
             "Capability validation",
@@ -212,16 +229,53 @@ class SystemMonitorPage(QWidget):
         for label, value in self._rows:
             value.setText(str(rows.get(label, "")))
         telemetry = self._vm.telemetry()
-        latest = telemetry[-1] if telemetry else None
-        if latest is not None:
-            self._telemetry_lines[0].setText(f"{latest.vram_total_mb:.0f}")
-            self._telemetry_lines[1].setText(f"{latest.vram_used_mb:.0f}")
-            self._telemetry_lines[2].setText(f"{latest.ram_total_mb:.0f}")
-            self._telemetry_lines[3].setText(f"{latest.ram_used_mb:.0f}")
+        gpu_samples = [snapshot for snapshot in telemetry if snapshot.gpu is not None]
+        ram_samples = [snapshot for snapshot in telemetry if snapshot.gpu is None]
+        self._telemetry_lines[0].setText(
+            "; ".join(
+                f"{snapshot.gpu.name}: {snapshot.vram_total_mb:.0f}"
+                for snapshot in gpu_samples
+            ) or "unavailable"
+        )
+        self._telemetry_lines[1].setText(
+            "; ".join(
+                f"{snapshot.gpu.name}: {snapshot.vram_used_mb:.0f}"
+                for snapshot in gpu_samples
+            ) or "unavailable"
+        )
+        ram = ram_samples[-1] if ram_samples else (telemetry[-1] if telemetry else None)
+        if ram is not None and ram.ram_total_mb > 0:
+            self._telemetry_lines[2].setText(f"{ram.ram_total_mb:.0f}")
+            self._telemetry_lines[3].setText(f"{ram.ram_used_mb:.0f}")
+        else:
+            self._telemetry_lines[2].setText("unavailable")
+            self._telemetry_lines[3].setText("unavailable")
+
+        forecast_rows = self._vm.forecasts()
+        if forecast_rows:
+            lines = []
+            for name, forecast in forecast_rows:
+                if forecast.status == "unknown":
+                    detail = f"unknown ({forecast.samples_used} samples)"
+                else:
+                    details = []
+                    if forecast.ram_headroom_mb is not None:
+                        details.append(f"RAM headroom {forecast.ram_headroom_mb:.0f} MiB")
+                    if forecast.vram_headroom_mb is not None:
+                        details.append(f"VRAM headroom {forecast.vram_headroom_mb:.0f} MiB")
+                    detail = (
+                        f"{forecast.status.upper()} · {forecast.horizon_seconds:.0f}s · "
+                        f"{forecast.samples_used} samples · " + ", ".join(details)
+                    )
+                lines.append(f"{name}: {detail}")
+            self._forecast_label.setText("\n".join(lines))
+        else:
+            self._forecast_label.setText("Forecast unavailable: no telemetry provider.")
 
     def _inventory_failed(self, _operation: str, message: str) -> None:
         self._inventory_worker = None
         self._capability_label.setText(f"Hardware capability unavailable: {message[:200]}")
+        self._forecast_label.setText("Forecast unavailable: hardware telemetry collection failed.")
         for label, value in self._rows:
             if label == "gpu(s)":
                 value.setText(f"inventory failed: {message[:200]}")

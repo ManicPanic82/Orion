@@ -164,3 +164,103 @@ def test_recover_is_bounded_and_reports_its_result() -> None:
     assert host.recover_calls == 1
     assert manager.display_state == "ready"
     assert manager.status.last_error is None
+
+
+
+def test_route_and_load_uses_runtime_candidate_and_loads_selected_profile() -> None:
+    from orion.models import ModelCandidate, RoutingRequest
+
+    manager = ModelManager(host=MockModelHost())
+    small = ModelProfile(profile_id="small", base_model="mock-base")
+    large = ModelProfile(profile_id="large", base_model="mock-base")
+    manager.register(small)
+    manager.register(large)
+    decision = manager.route_and_load(
+        RoutingRequest("general", 100, 100),
+        [
+            ModelCandidate("large", frozenset({"general"}), 4096, 3000),
+            ModelCandidate("small", frozenset({"general"}), 4096, 1000),
+        ],
+    )
+    assert decision.selected_profile_id == "small"
+    assert manager.active_profile_id == "small"
+    assert manager.last_routing_decision is decision
+
+
+def test_route_and_load_does_not_bypass_resource_constraints_for_override() -> None:
+    from orion.models import ModelCandidate, RoutingRequest
+
+    manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(profile_id="too-large", base_model="mock-base")
+    manager.register(profile)
+    decision = manager.route_and_load(
+        RoutingRequest("general", 100, 100, available_vram_mb=2048, reserved_vram_mb=512),
+        [ModelCandidate("too-large", frozenset({"general"}), 4096, 4096)],
+        preferred_profile_id="too-large",
+    )
+    assert not decision.is_routable
+    assert manager.active_profile is None
+    assert "VRAM" in decision.rejected["too-large"][0]
+
+
+def test_generate_for_task_routes_before_inference() -> None:
+    from orion.models import ModelCandidate, RoutingRequest
+
+    manager = ModelManager(host=MockModelHost())
+    profile = ModelProfile(profile_id="task-model", base_model="mock-base")
+    manager.register(profile)
+    response = manager.generate_for_task(
+        "hello",
+        RoutingRequest("general", 10, 10),
+        [ModelCandidate("task-model", frozenset({"general"}), 4096)],
+    )
+    assert "MOCK_RESPONSE" in response
+    assert manager.active_profile_id == "task-model"
+
+
+def test_generate_for_task_fails_closed_when_no_candidate_is_eligible() -> None:
+    from orion.models import ModelCandidate, ModelLoadError, RoutingRequest
+
+    manager = ModelManager(host=MockModelHost())
+    manager.register(ModelProfile(profile_id="undersized", base_model="mock-base"))
+    try:
+        manager.generate_for_task(
+            "hello",
+            RoutingRequest("general", 1000, 1000),
+            [ModelCandidate("undersized", frozenset({"general"}), 128)],
+        )
+    except ModelLoadError as exc:
+        assert "no model can serve task" in str(exc)
+    else:
+        raise AssertionError("routing must fail closed")
+    assert manager.active_profile is None
+
+
+
+def test_route_and_load_does_not_reload_the_already_active_profile() -> None:
+    class CountingHost(MockModelHost):
+        def __init__(self) -> None:
+            super().__init__()
+            self.load_count = 0
+
+        def load(self, profile) -> None:
+            self.load_count += 1
+            super().load(profile)
+
+    from orion.models import ModelCandidate, RoutingRequest
+
+    host = CountingHost()
+    manager = ModelManager(host=host)
+    profile = ModelProfile(profile_id="already-active", base_model="mock-base")
+    manager.register(profile)
+    manager.load_profile(profile)
+    assert host.load_count == 1
+
+    decision = manager.route_and_load(
+        RoutingRequest("general", 100, 100),
+        [ModelCandidate("already-active", frozenset({"general"}), 4096)],
+    )
+
+    assert decision.selected_profile_id == "already-active"
+    assert manager.active_profile_id == "already-active"
+    assert host.load_count == 1
